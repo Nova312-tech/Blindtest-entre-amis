@@ -564,7 +564,59 @@ def proposer(c, pool, res, oeuvres_lot, preferee=None, rang=0):
             "doute": True}
 
 
+def proposer_local(c, pool, leurres, rang=0):
+    """Prépare des propositions avec les titres locaux déjà révélés ou gardés comme remplaçants."""
+    a_venir = reponses_a_venir(pool, rang)
+    candidats = list(pool[:rang]) + list(leurres)
+    random.shuffle(candidats)
+
+    def fabriquer(mode):
+        if mode == "oeuvre":
+            bonne = (c["oeuvre"], (c.get("titre_court") or c["titre"]).strip())
+            disponibles = [x for x in candidats if x.get("oeuvre")]
+            paire = lambda x: (x["oeuvre"], (x.get("titre_court") or x["titre"]).strip())
+        else:
+            bonne = titre_affiche(c)
+            disponibles = candidats
+            paire = titre_affiche
+        choix = [bonne]
+        artistes, titres = {bt.normaliser(bonne[0])}, {bt.normaliser_titre(bonne[1])}
+        for x in disponibles:
+            a, t = paire(x)
+            na, nt = bt.normaliser(a), bt.normaliser_titre(t)
+            if not na or not nt or nt in a_venir or na in artistes or nt in titres:
+                continue
+            choix.append((a, t))
+            artistes.add(na)
+            titres.add(nt)
+            if len(choix) == 4:
+                break
+        if len(choix) == 4 and symetrique(choix):
+            return {"forme": "differents", "mode": mode, "choix": choix, "bonne": bonne, "doute": False}
+        return None
+
+    if c.get("oeuvre"):
+        resultat = fabriquer("oeuvre")
+        if resultat:
+            return resultat
+    resultat = fabriquer("artiste")
+    if resultat:
+        return resultat
+    bonne = titre_affiche(c)
+    return {"forme": None, "mode": "artiste", "choix": [bonne], "bonne": bonne, "doute": True}
+
+
 VERSION_QUIZ = 5        # 3 : œuvres, membres du cast, profils ; 4 : leurres hors du blind test ; 5 : œuvres prioritaires
+
+
+def empreinte_piste(c):
+    if c.get("id"):
+        return c["id"]
+    if not c.get("audio_local"):
+        return None
+    champs = ("artiste", "titre", "album", "annee", "genre", "oeuvre", "interprete", "titre_court")
+    infos = [c.get(k) for k in champs]
+    return "local:" + json.dumps(infos, ensure_ascii=False, separators=(",", ":"))
 
 
 def faire_question(n, c, r):
@@ -605,7 +657,8 @@ def preparer_quiz(dossier, regenerer=False):
     if not lot_json.exists():
         raise bt.Erreur(f"Pas de lot.json dans {dossier.name} : fabriquez d'abord un blind test avec blindtest.py.")
     lot = json.loads(lot_json.read_text(encoding="utf-8"))
-    empreinte = [c.get("id") for c in lot]
+    empreinte = [empreinte_piste(c) for c in lot]
+    local = bool(lot) and all(c.get("audio_local") for c in lot)
     fichier = dossier / "quiz.json"
     if fichier.exists() and not regenerer:
         quiz = json.loads(fichier.read_text(encoding="utf-8"))
@@ -613,10 +666,11 @@ def preparer_quiz(dossier, regenerer=False):
         if quiz.get("empreinte") == empreinte and quiz.get("version") == VERSION_QUIZ:
             afficher(f"Propositions déjà prêtes ({len(quiz['questions'])} questions).")
             return quiz
-    if not all(empreinte):
+    if not local and not all(empreinte):
         raise bt.Erreur("Ce lot ne contient pas les identifiants Deezer nécessaires pour préparer les choix.")
-    afficher(f"Préparation des 4 propositions pour {len(lot)} questions (Deezer et MusicBrainz, 1 à 3 min)...")
-    res = Ressources()
+    afficher(f"Préparation des propositions locales pour {len(lot)} questions..." if local else
+             f"Préparation des 4 propositions pour {len(lot)} questions (Deezer et MusicBrainz, 1 à 3 min)...")
+    res = None if local else Ressources()
     oeuvres_lot = {c["oeuvre"] for c in lot if c.get("oeuvre")}
     # formes distribuées comme un paquet de cartes mélangé : aléatoire, mais équilibré sur la partie
     paquet = []
@@ -624,9 +678,14 @@ def preparer_quiz(dossier, regenerer=False):
         tour = list(FORMES)
         random.shuffle(tour)
         paquet += tour
-    with ThreadPoolExecutor(bt.PARALLELE) as ex:
-        resultats = list(ex.map(lambda r: proposer(lot[r], lot, res, oeuvres_lot, paquet[r], r), range(len(lot))))
-    res.profil.enregistrer()
+    if local:
+        leurres = next((c.get("audio_leurres", []) for c in lot if c.get("audio_leurres")), [])
+        resultats = [proposer_local(lot[r], lot, leurres, r) for r in range(len(lot))]
+    else:
+        with ThreadPoolExecutor(bt.PARALLELE) as ex:
+            resultats = list(ex.map(lambda r: proposer(lot[r], lot, res, oeuvres_lot, paquet[r], r),
+                                    range(len(lot))))
+        res.profil.enregistrer()
     questions, formes, a_verifier = [], [], []
     for n, (c, r) in enumerate(zip(lot, resultats), 1):
         question, remarque = faire_question(n, c, r)
@@ -657,10 +716,13 @@ def actualiser_quiz(dossier, numeros):
     except (OSError, ValueError):
         utilisable = False
     if not utilisable:
-        return preparer_quiz(dossier, True) if all(c.get("id") for c in lot) else None
+        local = bool(lot) and all(c.get("audio_local") for c in lot)
+        return preparer_quiz(dossier, True) if local or all(c.get("id") for c in lot) else None
     numeros = sorted({n for n in numeros if 1 <= n <= len(lot)})
     afficher(f"Mise à jour du quizz : question(s) {', '.join(f'{n:02d}' for n in numeros)}...")
-    res = Ressources()
+    local = bool(lot) and all(c.get("audio_local") for c in lot)
+    res = None if local else Ressources()
+    leurres = next((c.get("audio_leurres", []) for c in lot if c.get("audio_leurres")), [])
     oeuvres_lot = {c["oeuvre"] for c in lot if c.get("oeuvre")}
     try:
         verif = (dossier / "propositions_a_verifier.txt").read_text(encoding="utf-8").splitlines()
@@ -669,13 +731,15 @@ def actualiser_quiz(dossier, numeros):
         a_verifier = []
     for n in numeros:
         ancienne = quiz["questions"][n - 1]
-        r = proposer(lot[n - 1], lot, res, oeuvres_lot, ancienne.get("forme"), n - 1)
+        r = (proposer_local(lot[n - 1], lot, leurres, n - 1) if local else
+             proposer(lot[n - 1], lot, res, oeuvres_lot, ancienne.get("forme"), n - 1))
         question, remarque = faire_question(n, lot[n - 1], r)
         quiz["questions"][n - 1] = question
         if remarque:
             a_verifier.append(remarque)
-    res.profil.enregistrer()
-    quiz["empreinte"] = [c.get("id") for c in lot]
+    if not local:
+        res.profil.enregistrer()
+    quiz["empreinte"] = [empreinte_piste(c) for c in lot]
     ecrire_quiz(dossier, quiz, a_verifier)
     afficher("Quizz à jour.")
     return quiz
@@ -721,6 +785,15 @@ NOMS_PAYS.update({
 PAYS_COURANTS = ["FR", "US", "GB", "CA", "BE", "DE", "IT", "ES", "SE", "AU", "IE", "NL", "BR", "JP", "KR"]
 LANGUES_COURANTES = ["en", "fr", "es", "it", "de", "pt"]
 FICHIER_ANNEES = bt.DOSSIER_CACHE / "annees.json"
+
+
+def code_tag_local(valeur, noms):
+    valeur = (valeur or "").strip()
+    code = next((code for code in noms if code.lower() == valeur.lower()), None)
+    if code:
+        return code
+    cle = bt.normaliser(valeur)
+    return next((code for code, nom in noms.items() if bt.normaliser(nom) == cle), None)
 
 
 def drapeau(code):
@@ -835,30 +908,51 @@ def enrichir_quiz(dossier, quiz, besoins):
                     and "compil" not in bt.normaliser(album.get("title", "")) else None
         change = True
     if "annee" in besoins and any("annee" not in q for q in qs):
-        annees = Annees()
         a_faire = [i for i, q in enumerate(qs) if "annee" not in q]
-        afficher(f"Années de sortie ({len(a_faire)} titres, MusicBrainz : environ {len(a_faire)} s la première fois)...")
+        distants = [i for i in a_faire if not lot[i].get("audio_local")]
+        afficher(f"Années de sortie ({len(a_faire)} titres)...")
+        if distants:
+            annees = Annees()
+            afficher(f"Recherche MusicBrainz pour {len(distants)} titres (environ {len(distants)} s la première fois)...")
+            for i in distants:
+                artiste, titre = artiste_et_titre(lot[i])
+                qs[i]["annee"] = annees(artiste, titre) or qs[i].get("annee_deezer")
+            annees.enregistrer()
         for i in a_faire:
-            artiste, titre = artiste_et_titre(lot[i])
-            qs[i]["annee"] = annees(artiste, titre) or qs[i].get("annee_deezer")
-        annees.enregistrer()
+            if lot[i].get("audio_local"):
+                qs[i]["annee"] = lot[i].get("annee")
         change = True
     if besoins & {"pays", "langue"} and any("pays" not in q for q in qs):
-        pays = bt.PaysArtistes()
         a_faire = [i for i, q in enumerate(qs) if "pays" not in q]
-        afficher(f"Pays des artistes ({len(a_faire)} titres, MusicBrainz)...")
-        echecs = 0
+        distants = [i for i in a_faire if not lot[i].get("audio_local")]
+        if distants:
+            pays = bt.PaysArtistes()
+            afficher(f"Pays des artistes ({len(distants)} titres, MusicBrainz)...")
+            echecs = 0
+            for i in distants:
+                artiste = artiste_et_titre(lot[i])[0]
+                code = pays(artiste) if echecs < 3 or pays.connu(artiste) else None
+                if code is None and not pays.connu(artiste):
+                    echecs += 1
+                qs[i]["pays"] = code or None
+            pays.enregistrer()
         for i in a_faire:
-            artiste = artiste_et_titre(lot[i])[0]
-            code = pays(artiste) if echecs < 3 or pays.connu(artiste) else None
-            if code is None and not pays.connu(artiste):
-                echecs += 1
-            qs[i]["pays"] = code or None
-        pays.enregistrer()
+            if lot[i].get("audio_local"):
+                qs[i]["pays"] = code_tag_local(lot[i].get("pays"), NOMS_PAYS)
         change = True
     if "langue" in besoins and any("langue" not in q for q in qs):
+        codes_audio = {"eng": "en", "fra": "fr", "fre": "fr", "spa": "es", "ita": "it", "deu": "de",
+                       "ger": "de", "por": "pt", "kor": "kr", "jpn": "jp", "ara": "ar",
+                       "english": "en", "french": "fr", "spanish": "es", "italian": "it",
+                       "german": "de", "portuguese": "pt", "korean": "kr", "japanese": "jp",
+                       "arabic": "ar"}
         for i, q in enumerate(qs):
             if "langue" in q:
+                continue
+            if lot[i].get("audio_local"):
+                langue = (lot[i].get("langue") or "").strip()
+                q["langue"] = (langue if langue in NOMS_LANGUE_JEU else
+                               codes_audio.get(bt.normaliser(langue)) or code_tag_local(langue, NOMS_LANGUE_JEU))
                 continue
             # liste « Artiste - Titre | Langue » : la langue écrite dans la liste fait foi
             note = (lot[i].get("note") or "").strip()
@@ -1795,7 +1889,7 @@ class Application:
                            exclure_playlists=[str(x) for x in r.get("exclure_playlists") or []])
         setattr(args, type_, valeur)
         libelle = {"theme": "thème", "playlist": "playlist Deezer", "spotify": "playlist Spotify",
-                   "lignes": "liste de titres"}[type_]
+                   "lignes": "liste de titres", "audio_dir": "fichiers audio locaux"}[type_]
         return args, duree, nombre, libelle
 
     def apercu(self, r):
@@ -1868,9 +1962,9 @@ class Application:
             args = bt.reglages(duree=duree, nombre=nombre, debut=debut, video=False, nom=nom,
                                oeuvre=oeuvre, melanger=bool(r.get("melanger")), essai=bool(r.get("essai")))
             setattr(args, {"theme": "theme", "playlist": "playlist", "spotify": "spotify",
-                           "lignes": "lignes"}[type_], valeur)
+                           "lignes": "lignes", "audio_dir": "audio_dir"}[type_], valeur)
             libelle = {"theme": "thème", "playlist": "playlist Deezer", "spotify": "playlist Spotify",
-                       "lignes": "liste de titres"}[type_]
+                       "lignes": "liste de titres", "audio_dir": "fichiers audio locaux"}[type_]
 
         def tache():
             res = bt.lancer(args)

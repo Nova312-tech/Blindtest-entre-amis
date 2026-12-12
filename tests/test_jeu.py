@@ -102,6 +102,88 @@ class JeuTests(unittest.TestCase):
             with self.assertRaisesRegex(bt.Erreur, "commencent à 0 s"):
                 bt.parametres(args)
 
+    def test_atelier_accepte_un_dossier_audio_local(self):
+        with tempfile.TemporaryDirectory() as temporaire:
+            dossier = Path(temporaire)
+            (dossier / "Artiste - Chanson.mp3").write_bytes(b"fichier audio local")
+            app = object.__new__(jeu.Application)
+
+            args, duree, nombre, libelle = app.reglages_depuis({
+                "duree": 10, "nombre": 1, "debut": 0, "source": f"local:{dossier}",
+                "oeuvre": "auto",
+            })
+            candidats, description = bt.selectionner(args, nombre, set(), [])
+
+            self.assertEqual((duree, nombre), (10, 1))
+            self.assertEqual(libelle, "fichiers audio locaux")
+            self.assertEqual(description, f"dossier audio « {dossier.name} »")
+            self.assertEqual(candidats[0]["titre"], "Chanson")
+
+    def test_metadonnees_locales_prennent_le_pas_sur_le_nom_du_fichier(self):
+        with tempfile.TemporaryDirectory() as temporaire:
+            dossier = Path(temporaire)
+            (dossier / "Nom fichier - Titre fichier.mp3").write_bytes(b"audio")
+            resultat = SimpleNamespace(returncode=0, stderr="", stdout=json.dumps({
+                "format": {"tags": {
+                    "title": "Titre tag", "artist": "Artiste tag", "album": "Album tag",
+                    "date": "1998", "work": "Œuvre tag",
+                }},
+                "streams": [],
+            }))
+            args = SimpleNamespace(sans_repetition=False, melanger=False)
+
+            with patch.object(bt, "OUTILS", {"ffprobe": "ffprobe"}), \
+                    patch.object(bt.subprocess, "run", return_value=resultat):
+                candidats, _ = bt.source_audio_locale(dossier, 1, set(), args, [])
+
+            piste = candidats[0]
+            self.assertEqual((piste["artiste"], piste["titre"]), ("Artiste tag", "Titre tag"))
+            self.assertEqual(piste["oeuvre"], "Œuvre tag")
+            self.assertEqual(piste["album"], "Album tag")
+            self.assertEqual(piste["annee"], 1998)
+
+    def test_quiz_local_est_prepare_sans_deezer_et_sans_reveler_les_titres_suivants(self):
+        with tempfile.TemporaryDirectory() as temporaire:
+            dossier = Path(temporaire)
+            pistes = [{
+                "artiste": f"Artiste {n}", "titre": f"Titre {n}", "reponse": f"Artiste {n} - Titre {n}",
+                "audio_local": True,
+            } for n in range(1, 5)]
+            pistes[0]["audio_leurres"] = [{
+                "artiste": f"Leurre {n}", "titre": f"Chanson {n}", "audio_local": True,
+            } for n in range(1, 5)]
+            (dossier / "lot.json").write_text(json.dumps(pistes, ensure_ascii=False), encoding="utf-8")
+
+            quiz = jeu.preparer_quiz(dossier)
+
+            self.assertEqual(len(quiz["questions"]), 4)
+            for index, question in enumerate(quiz["questions"]):
+                self.assertEqual(len(question["choix"]), 4)
+                prochains_titres = {p["titre"] for p in pistes[index + 1:]}
+                self.assertFalse(prochains_titres & {choix["titre"] for choix in question["choix"]})
+                self.assertEqual(
+                    question["choix"][question["bonne"]]["titre"],
+                    f"Titre {index + 1}",
+                )
+            jeu.actualiser_quiz(dossier, [1])
+
+    def test_enrichissement_local_utilise_annee_pays_et_langue_des_tags(self):
+        with tempfile.TemporaryDirectory() as temporaire:
+            dossier = Path(temporaire)
+            piste = {
+                "artiste": "Artiste", "titre": "Chanson", "reponse": "Artiste - Chanson",
+                "audio_local": True, "annee": 1987, "pays": "FR", "langue": "French",
+            }
+            quiz = {"questions": [{"audio": "01.mp3"}]}
+            (dossier / "lot.json").write_text(json.dumps([piste]), encoding="utf-8")
+            (dossier / "quiz.json").write_text(json.dumps(quiz), encoding="utf-8")
+
+            jeu.enrichir_quiz(dossier, quiz, {"annee", "pays", "langue"})
+
+            self.assertEqual(quiz["questions"][0]["annee"], 1987)
+            self.assertEqual(quiz["questions"][0]["pays"], "FR")
+            self.assertEqual(quiz["questions"][0]["langue"], "fr")
+
     def test_vote_recu_est_confirme_et_score_calcule(self):
         with tempfile.TemporaryDirectory() as temporaire:
             dossier = Path(temporaire)

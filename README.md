@@ -95,13 +95,14 @@ Dans l'atelier :
    - un **lien de playlist Deezer ou Spotify** (copier-coller depuis l'application) ;
    - une **liste de chansons**, une par ligne : `Artiste - Titre` (voir le dossier [`exemples`](exemples)).
 
-   Pour utiliser des fichiers audio complets que vous possédez, lancez le menu de `blindtest.py` et
-   choisissez **Dossier de fichiers audio complets**, ou démarrez en ligne de commande avec
-   `python blindtest.py --option 1 --audio-dir "C:\Musique"`. Les fichiers doivent être directement dans
-   le dossier et nommés `Artiste - Titre.mp3` (les formats MP3, M4A, WAV, FLAC, OGG, AAC, OPUS, WMA,
-   AIFF et ALAC sont pris en charge). Le blind test commence alors au début de chaque fichier ; le décalage
-   `--debut` ne s'applique qu'aux aperçus Deezer. Ce choix est disponible dans le menu console ou la ligne
-   de commande, pas encore dans l'atelier web.
+   Pour utiliser des fichiers audio complets que vous possédez, sélectionnez **Dossier audio local** dans
+   l'atelier et indiquez le chemin du dossier sur ce PC (par exemple `C:\Musique\Blindtest`). Les fichiers
+   doivent être directement dans le dossier et nommés `Artiste - Titre.mp3` (les formats MP3, M4A, WAV,
+   FLAC, OGG, AAC, OPUS, WMA, AIFF et ALAC sont pris en charge). Ils restent sur le PC et le blind test
+   commence au début de chaque fichier. Cette option est aussi disponible avec
+   `python blindtest.py --option 1 --audio-dir "C:\Musique\Blindtest"`. Si les fichiers ont des tags,
+   l’application utilise le titre, l’artiste, l’album, l’année, la langue, le pays et l’œuvre qu’ils contiennent
+   (dont les tags « work » ou bande originale) ; sinon, elle reprend les noms de fichiers `Artiste - Titre`.
 
    Depuis l’atelier, un compte Spotify peut aussi être connecté avec les permissions « playlist privée »,
    « titres aimés » et « écoutes récentes ». Cliquez sur **Se connecter** dans le bloc

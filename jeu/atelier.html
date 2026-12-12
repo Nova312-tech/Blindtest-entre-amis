@@ -187,15 +187,31 @@
         </div>
 
         <div class="champ">
+          <label for="typeSource">Source des morceaux</label>
+          <select id="typeSource">
+            <option value="en_ligne">Thème, playlist ou liste de titres</option>
+            <option value="local">Dossier audio local</option>
+          </select>
+        </div>
+        <div class="champ" id="blocSourceEnLigne">
           <label for="source">Thème ou playlist</label>
           <textarea id="source" rows="2" spellcheck="false"
             placeholder="Ex. : années 80, comédies musicales, rap français…&#10;ou collez un lien de playlist Deezer ou Spotify&#10;ou une liste « Artiste - Titre », un titre par ligne"></textarea>
+        </div>
+        <div class="champ" id="blocDossierAudio" hidden>
+          <label for="dossierAudio">Chemin du dossier audio sur ce PC</label>
+          <input type="text" id="dossierAudio" spellcheck="false" autocomplete="off"
+            placeholder="Ex. : C:\Musique\Blindtest">
+          <div class="aide">Les fichiers doivent être directement dans ce dossier et nommés « Artiste - Titre ».
+            Ils restent sur ce PC et l’extrait commence au début du morceau.</div>
+        </div>
+        <div class="champ">
           <div class="detecte" id="detecte" aria-live="polite"></div>
         </div>
 
         <div class="alerte">
           <b>Avant de créer le quizz</b><br>
-          La recherche des titres et le téléchargement des extraits nécessitent Internet sur ce PC.
+          <span id="aideConnexion">La recherche des titres et le téléchargement des extraits nécessitent Internet sur ce PC.</span>
           Les joueurs pourront ensuite rejoindre le quizz sur le même Wi-Fi, ou via Internet si vous activez cette option.
           <div class="actions">
             <button class="bouton discret petit" id="testerConnexion" type="button">Tester la connexion Internet</button>
@@ -250,7 +266,7 @@
             </select>
           </div>
           <div class="champ" id="blocMelanger">
-            <label class="case"><input type="checkbox" id="melanger"> <span>Mélanger l'ordre des titres de la playlist / de la liste</span></label>
+            <label class="case"><input type="checkbox" id="melanger"> <span>Mélanger l'ordre des titres</span></label>
           </div>
           <div class="champ">
             <label class="case"><input type="checkbox" id="essai"> <span>Mode essai : dossier à part, n'entre pas dans l'historique et ne remplace pas le blind test actuel</span></label>
@@ -495,17 +511,27 @@ function choisirDuree(d, puce) {
   for (const b of $("durees").querySelectorAll("button")) b.setAttribute("aria-pressed", b.dataset.d === puce);
   duree = d && d >= E.duree_min && d <= E.duree_max ? Math.round(d) : null;
   if (!duree) { $("aideDuree").textContent = `Entre ${E.duree_min} et ${E.duree_max} secondes (les extraits Deezer durent 30 s).`; return; }
-  $("aideDuree").textContent = musiqueContinue(duree)
-    ? `Pendant la réponse, la musique continue jusqu'au bout de l'extrait (${E.preview - duree} s).`
-    : `Réponse affichée ${E.duree_reponse} s, sans musique (il ne reste plus d'extrait).`;
+  majAideDuree();
   if (!nombreManuel) $("nombre").value = nombreParDefaut(duree);
   const maxi = debutMaxi(duree);
-  $("blocDebut").hidden = maxi === 0;
+  $("blocDebut").hidden = localActif() || maxi === 0;
   $("debut").max = maxi;
   if (+$("debut").value > maxi) $("debut").value = maxi;
   $("aideDebut").textContent = `De 0 à ${String(maxi).replace(".", ",")} s : utile pour éviter les intros calmes.`;
 }
 $("nombre").oninput = () => { nombreManuel = $("nombre").value !== ""; };
+
+function localActif() { return $("typeSource").value === "local"; }
+function majAideDuree() {
+  if (!duree) return;
+  $("aideDuree").textContent = localActif()
+    ? musiqueContinue(duree)
+      ? `La musique locale continue pendant les ${E.duree_reponse} s de réponse.`
+      : `Réponse affichée ${E.duree_reponse} s, sans musique.`
+    : musiqueContinue(duree)
+      ? `Pendant la réponse, la musique continue jusqu'au bout de l'extrait (${E.preview - duree} s).`
+      : `Réponse affichée ${E.duree_reponse} s, sans musique (il ne reste plus d'extrait).`;
+}
 
 function detecter(t) {
   const lignes = t.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
@@ -519,24 +545,49 @@ function detecter(t) {
   return { type: "theme", texte: `Thème « ${x} » : playlists Deezer cherchées automatiquement` };
 }
 function majSource() {
-  const d = detecter($("source").value);
+  const local = localActif();
+  $("blocSourceEnLigne").hidden = local;
+  $("blocDossierAudio").hidden = !local;
+  $("blocSpotify").hidden = local;
+  $("aideConnexion").textContent = local
+    ? "Les fichiers sont lus depuis ce PC ; aucune recherche ni aucun téléchargement Deezer n'est effectué."
+    : "La recherche des titres et le téléchargement des extraits nécessitent Internet sur ce PC.";
+  const d = local
+    ? $("dossierAudio").value.trim()
+      ? { type: "audio_dir", texte: "Dossier audio local : " + $("dossierAudio").value.trim() }
+      : null
+    : detecter($("source").value);
   $("detecte").textContent = d ? d.texte : "";
   $("detecte").className = "detecte" + (d && d.type === "erreur" ? " erreur" : "");
-  $("blocMelanger").hidden = !(d && (d.type === "spotify" || d.type === "lignes" || d.type === "playlist"));
+  $("blocMelanger").hidden = !(d && (d.type === "spotify" || d.type === "lignes"
+    || d.type === "playlist" || d.type === "audio_dir"));
+  $("blocDebut").hidden = local || !duree || debutMaxi(duree) === 0;
+  majAideDuree();
   const s = $("source"); s.style.height = "auto"; s.style.height = Math.min(320, s.scrollHeight + 2) + "px";
 }
 $("source").oninput = majSource;
+$("typeSource").onchange = majSource;
+$("dossierAudio").oninput = majSource;
 
 const errForm = (m) => { $("erreurForm").textContent = m; };
 function valeursForm() {
-  const d = detecter($("source").value);
+  const local = localActif();
+  const dossier = $("dossierAudio").value.trim();
+  const d = local
+    ? dossier ? { type: "audio_dir" } : null
+    : detecter($("source").value);
   if (!duree) throw new Error(`Choisissez un temps pour deviner (${E.duree_min} à ${E.duree_max} s).`);
-  if (!d) { $("source").focus(); throw new Error("Indiquez un thème, un lien de playlist ou une liste de titres."); }
+  if (!d) {
+    (local ? $("dossierAudio") : $("source")).focus();
+    throw new Error(local
+      ? "Indiquez le chemin du dossier audio présent sur ce PC."
+      : "Indiquez un thème, un lien de playlist ou une liste de titres.");
+  }
   if (d.type === "erreur") throw new Error(d.texte);
   const nombre = +$("nombre").value;
   if (!(nombre >= 1 && nombre <= 200)) throw new Error("Le nombre d'extraits doit être compris entre 1 et 200.");
-  return { duree, nombre, source: $("source").value,
-    debut: $("blocDebut").hidden ? 0 : +$("debut").value || 0, oeuvre: $("oeuvre").value,
+  return { duree, nombre, source: local ? `local:${dossier}` : $("source").value,
+    debut: local || $("blocDebut").hidden ? 0 : +$("debut").value || 0, oeuvre: $("oeuvre").value,
     melanger: !$("blocMelanger").hidden && $("melanger").checked, essai: $("essai").checked };
 }
 async function envoyer(chemin, corps) {

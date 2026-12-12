@@ -469,13 +469,18 @@ def debut_maxi(duree):
 
 
 def detecter_source(texte):
-    """Champ unique de la page web : renvoie (type, valeur) avec type = spotify, playlist, lignes ou theme."""
+    """Champ unique de la page web : renvoie (type, valeur) selon la source choisie."""
     texte = (texte or "").strip()
+    if texte.lower().startswith("local:"):
+        dossier = texte[6:].strip().strip('"')
+        if not dossier:
+            raise Erreur("Indiquez le chemin du dossier audio local.")
+        return "audio_dir", dossier
     lignes = [l.strip() for l in texte.splitlines() if l.strip() and not l.strip().startswith("#")]
     if len(lignes) > 1 or (len(lignes) == 1 and " - " in texte and not re.match(r"(https?://|www\.)", texte.lower())):
         return "lignes", lignes
     if not texte:
-        raise Erreur("Indiquez un thème, un lien de playlist (Deezer ou Spotify) ou une liste de titres.")
+        raise Erreur("Indiquez un thème, un lien de playlist, une liste de titres ou un dossier audio local.")
     bas = texte.lower()
     if bas.startswith("spotify:"):
         return "spotify", texte
@@ -1224,6 +1229,58 @@ def source_liste(chemin, nombre, bloques, args, notes):
 
 
 EXTENSIONS_AUDIO = {".aac", ".aiff", ".alac", ".flac", ".m4a", ".mp3", ".ogg", ".opus", ".wav", ".wma"}
+CHAMPS_TAG_AUDIO = {
+    "title", "artist", "album_artist", "performer", "album", "genre", "date", "originaldate", "year",
+    "composer", "work", "movie", "film", "tv_show", "tvshow", "series", "show", "grouping", "subtitle",
+    "comment", "description", "language", "country", "artist_country", "track", "disc", "publisher",
+}
+
+
+def lire_metadonnees_audio(fichier):
+    """Lit les étiquettes textuelles prises en charge par ffprobe."""
+    if not OUTILS.get("ffprobe"):
+        verifier_outils()
+    r = subprocess.run(
+        [OUTILS["ffprobe"], "-v", "error", "-show_entries", "format_tags:stream_tags", "-of", "json",
+         str(fichier)],
+        capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if r.returncode:
+        detail = (r.stderr.strip().splitlines() or ["erreur ffprobe inconnue"])[-1]
+        raise Erreur(f"lecture des métadonnées impossible ({detail})")
+    try:
+        donnees = json.loads(r.stdout)
+    except ValueError as e:
+        raise Erreur(f"métadonnées illisibles ({e})")
+
+    tags = {}
+    flux = donnees.get("streams", [])
+    for bloc in flux + [donnees.get("format", {})]:
+        for cle, valeur in (bloc.get("tags") or {}).items():
+            nom = re.sub(r"[^a-z0-9]+", "_", sans_accents(str(cle)).lower()).strip("_")
+            if nom.startswith("txxx_"):
+                nom = nom[5:]
+            texte = str(valeur).strip()
+            if nom in CHAMPS_TAG_AUDIO and texte:
+                tags[nom] = texte[:500]
+    return tags
+
+
+def valeur_tag_audio(tags, *noms):
+    return next((tags[n].strip() for n in noms if tags.get(n, "").strip()), None)
+
+
+def oeuvre_tag_audio(tags, titre, album):
+    oeuvre = valeur_tag_audio(tags, "work", "movie", "film", "tv_show", "tvshow", "series", "show", "grouping")
+    if oeuvre:
+        return oeuvre
+    for texte in (tags.get("title"), album, titre):
+        oeuvre = oeuvre_citee(texte or "")
+        if oeuvre:
+            return oeuvre
+    genre = valeur_tag_audio(tags, "genre") or ""
+    if album and (PREUVES_BO.search(album) or PREUVES_BO.search(genre)):
+        return nettoyer_oeuvre(album)
+    return None
 
 
 def source_audio_locale(chemin, nombre, bloques, args, notes):
@@ -1242,15 +1299,26 @@ def source_audio_locale(chemin, nombre, bloques, args, notes):
     choix, vus = [], set()
     for fichier in fichiers:
         nom = fichier.stem.strip()
+        try:
+            tags = lire_metadonnees_audio(fichier)
+        except Erreur as e:
+            tags = {}
+            notes.append(f"Métadonnées non lues pour {fichier.name} : {e} ; nom du fichier utilisé.")
         if " - " in nom:
-            artiste, titre = (part.strip() for part in nom.split(" - ", 1))
-            if not artiste or not titre:
-                notes.append(f"Nom de fichier ignoré (format attendu « Artiste - Titre ») : {fichier.name}")
-                continue
-            reponse = f"{artiste} - {titre}"
+            artiste_fichier, titre_fichier = (part.strip() for part in nom.split(" - ", 1))
         else:
-            artiste, titre = "Artiste inconnu", nom
-            reponse = titre
+            artiste_fichier, titre_fichier = "Artiste inconnu", nom
+        artiste = valeur_tag_audio(tags, "artist", "album_artist", "performer") or artiste_fichier
+        titre = valeur_tag_audio(tags, "title") or titre_fichier
+        if not artiste or not titre:
+            notes.append(f"Nom de fichier ignoré (format attendu « Artiste - Titre ») : {fichier.name}")
+            continue
+        album = valeur_tag_audio(tags, "album")
+        oeuvre = oeuvre_tag_audio(tags, titre, album)
+        date = valeur_tag_audio(tags, "originaldate", "original_date", "year", "date")
+        annee_match = re.search(r"(?<!\d)(?:18|19|20|21)\d{2}(?!\d)", date or "")
+        annee = int(annee_match.group(0)) if annee_match else None
+        reponse = f"{artiste} - {titre}"
         cle = cle_titre(artiste, titre)
         if cle in vus:
             notes.append(f"Fichier en double ignoré : {fichier.name}")
@@ -1260,8 +1328,26 @@ def source_audio_locale(chemin, nombre, bloques, args, notes):
             continue
         if cle in bloques:
             notes.append(f"Déjà utilisé lors d'un des derniers lancements (gardé) : {reponse}")
-        choix.append({"artiste": artiste, "titre": titre, "rank": 0, "cle": cle,
-                      "reponse": reponse, "fichier_audio": str(fichier)})
+        candidat = {"artiste": artiste, "titre": titre, "rank": 0, "cle": cle,
+                    "reponse": reponse, "fichier_audio": str(fichier), "audio_local": True,
+                    "audio_tags": tags}
+        if album:
+            candidat["album"] = album
+        if tags.get("genre"):
+            candidat["genre"] = tags["genre"]
+        if annee:
+            candidat["annee"] = annee
+        if tags.get("composer"):
+            candidat["composer"] = tags["composer"]
+        if tags.get("language"):
+            candidat["langue"] = tags["language"]
+        if tags.get("artist_country") or tags.get("country"):
+            candidat["pays"] = tags.get("artist_country") or tags.get("country")
+        if oeuvre:
+            candidat["oeuvre"] = oeuvre
+            candidat["titre_court"] = titre_sans_oeuvre(titre, oeuvre)
+            candidat["interprete"] = valeur_tag_audio(tags, "performer")
+        choix.append(candidat)
 
     if not choix:
         raise Erreur(f"Aucun fichier audio avec un nom exploitable dans {dossier}.")
@@ -1651,6 +1737,20 @@ def produire(cands, nombre, dossier_lot, debut, duree, notes):
     return retenus
 
 
+def ajouter_leurres_audio(cands, retenus, notes):
+    if not retenus or not any(c.get("audio_local") for c in retenus):
+        return
+    champs = ("artiste", "titre", "reponse", "oeuvre", "interprete", "titre_court", "album", "genre",
+              "annee", "composer", "langue", "pays", "audio_tags", "audio_local")
+    utilises = {c.get("cle") for c in retenus}
+    leurres = [{k: c[k] for k in champs if k in c}
+               for c in cands if c.get("audio_local") and c.get("cle") not in utilises]
+    retenus[0]["audio_leurres"] = leurres
+    if len(leurres) < 3:
+        notes.append("Moins de trois morceaux locaux supplémentaires : certaines questions pourront avoir "
+                     "moins de quatre propositions sans réutiliser les réponses à venir.")
+
+
 # ---------- Remplacement sûr des anciens fichiers ----------
 
 def est_fichier_lot(nom):
@@ -1662,7 +1762,8 @@ def est_fichier_lot(nom):
             or nom.lower().endswith(".mp4"))
 
 
-CHAMPS_LOT = ("id", "artiste", "titre", "reponse", "note", "famille", "oeuvre", "interprete", "titre_court")
+CHAMPS_LOT = ("id", "artiste", "titre", "reponse", "note", "famille", "oeuvre", "interprete", "titre_court",
+              "audio_local", "audio_tags", "audio_leurres", "album", "genre", "annee", "composer", "langue", "pays")
 
 
 def ordonner_sans_voisins(items, cle, essais=500):
@@ -1987,6 +2088,8 @@ def texte_reponse(c):
 
 
 def oeuvres_par_defaut(args, source):
+    if getattr(args, "audio_dir", None):
+        return False
     if args.oeuvre is not None:
         return args.oeuvre
     # le thème peut se lire dans la source ou dans le nom choisi pour la vidéo (« blindtest comedies musicales »)
@@ -2873,6 +2976,7 @@ def _fabriquer(args, interactif):
                    "(pas assez de titres disponibles).")
             afficher("\n" + msg)
             notes.insert(0, msg)
+        ajouter_leurres_audio(cands, retenus, notes)
 
         verifier_annulation()
         if any(c.get("famille") for c in retenus):
