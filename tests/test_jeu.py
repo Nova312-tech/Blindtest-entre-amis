@@ -73,6 +73,35 @@ class JeuTests(unittest.TestCase):
             self.assertIn("fichier audio endommagé ou illisible", raison)
             self.assertIn("-xerror", commande.call_args.args[0])
 
+    def test_dossier_audio_local_est_decoupe_des_0_et_continue_pendant_la_reponse(self):
+        with tempfile.TemporaryDirectory() as temporaire:
+            dossier = Path(temporaire)
+            source = dossier / "Artiste - Chanson.mp3"
+            source.write_bytes(b"fichier audio local")
+            args = bt.reglages(option=1, audio_dir=str(dossier), nombre=1, video=False)
+            notes = []
+
+            candidats, description = bt.selectionner(args, 1, set(), notes)
+            duree, nombre, debut, longueur = bt.parametres(args)
+            cible = dossier / "01.mp3"
+
+            with patch.object(bt, "verifier_audio"), patch.object(bt, "duree_audio",
+                                                                  side_effect=[180, 15]), \
+                    patch.object(bt, "decouper") as decouper:
+                raison = bt.traiter(candidats[0], cible, dossier, debut, longueur)
+
+            self.assertEqual((duree, nombre, debut, longueur), (10, 1, 0, 15))
+            self.assertEqual(description, f"dossier audio « {dossier.name} »")
+            self.assertEqual(candidats[0]["reponse"], "Artiste - Chanson")
+            self.assertIsNone(raison)
+            decouper.assert_called_once_with(source, cible, 0, 15, 15)
+
+    def test_dossier_audio_local_refuse_un_decalage_debut(self):
+        with tempfile.TemporaryDirectory() as temporaire:
+            args = bt.reglages(option=1, audio_dir=temporaire, debut=2)
+            with self.assertRaisesRegex(bt.Erreur, "commencent à 0 s"):
+                bt.parametres(args)
+
     def test_vote_recu_est_confirme_et_score_calcule(self):
         with tempfile.TemporaryDirectory() as temporaire:
             dossier = Path(temporaire)

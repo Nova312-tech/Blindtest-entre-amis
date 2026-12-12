@@ -1223,6 +1223,53 @@ def source_liste(chemin, nombre, bloques, args, notes):
     return source_lignes(lignes, f"liste « {chemin.name} »", nombre, bloques, args, notes)
 
 
+EXTENSIONS_AUDIO = {".aac", ".aiff", ".alac", ".flac", ".m4a", ".mp3", ".ogg", ".opus", ".wav", ".wma"}
+
+
+def source_audio_locale(chemin, nombre, bloques, args, notes):
+    dossier = Path(str(chemin).strip().strip('"'))
+    if not dossier.is_absolute():
+        dossier = BASE / dossier
+    if not dossier.is_dir():
+        raise Erreur(f"Dossier audio introuvable : {dossier}")
+
+    fichiers = sorted((f for f in dossier.iterdir()
+                       if f.is_file() and f.suffix.lower() in EXTENSIONS_AUDIO),
+                      key=lambda f: f.name.casefold())
+    if not fichiers:
+        raise Erreur(f"Aucun fichier audio pris en charge dans {dossier}.")
+
+    choix, vus = [], set()
+    for fichier in fichiers:
+        nom = fichier.stem.strip()
+        if " - " in nom:
+            artiste, titre = (part.strip() for part in nom.split(" - ", 1))
+            if not artiste or not titre:
+                notes.append(f"Nom de fichier ignoré (format attendu « Artiste - Titre ») : {fichier.name}")
+                continue
+            reponse = f"{artiste} - {titre}"
+        else:
+            artiste, titre = "Artiste inconnu", nom
+            reponse = titre
+        cle = cle_titre(artiste, titre)
+        if cle in vus:
+            notes.append(f"Fichier en double ignoré : {fichier.name}")
+            continue
+        vus.add(cle)
+        if cle in bloques and getattr(args, "sans_repetition", False):
+            continue
+        if cle in bloques:
+            notes.append(f"Déjà utilisé lors d'un des derniers lancements (gardé) : {reponse}")
+        choix.append({"artiste": artiste, "titre": titre, "rank": 0, "cle": cle,
+                      "reponse": reponse, "fichier_audio": str(fichier)})
+
+    if not choix:
+        raise Erreur(f"Aucun fichier audio avec un nom exploitable dans {dossier}.")
+    if getattr(args, "melanger", False):
+        random.shuffle(choix)
+    return choix, f"dossier audio « {dossier.name} »"
+
+
 def source_lignes(lignes, libelle, nombre, bloques, args, notes, titres_source=None):
     """Titres donnés un par un (fichier liste ou playlist Spotify), cherchés sur Deezer."""
     titres_source = titres_source or [None] * len(lignes)
@@ -1535,21 +1582,30 @@ def traiter(cand, cible, tmp, debut, duree):
     """Télécharge et découpe un extrait. Renvoie None si OK, sinon la raison du rejet."""
     brut = Path(tmp) / (cible.stem + "_brut.mp3")
     try:
+        fichier_audio = cand.get("fichier_audio")
+        if fichier_audio:
+            source = Path(fichier_audio)
+            if not source.is_file():
+                return f"fichier audio introuvable ({source})"
+        else:
+            source = None
         url = cand.get("preview")
-        if cand.get("id") and (not url or lien_expire(url)):
+        if source is None and cand.get("id") and (not url or lien_expire(url)):
             url = api(f"/track/{cand['id']}").get("preview")
-        if not url or not telecharger(url, brut):
+        if source is None and (not url or not telecharger(url, brut)):
             if not cand.get("id"):
                 return "lien d'extrait refusé"
             url = api(f"/track/{cand['id']}").get("preview")     # lien expiré : on le redemande
             if not url or not telecharger(url, brut):
                 return "extrait indisponible"
-        verifier_audio(brut)
-        dispo = duree_audio(brut) - debut
+        if source is None:
+            source = brut
+        verifier_audio(source)
+        dispo = duree_audio(source) - debut
         if dispo < duree - TOLERANCE:
             return f"extrait trop court ({max(dispo, 0):.1f} s disponibles)"
         eff = min(duree, dispo)
-        decouper(brut, cible, debut, eff, duree)
+        decouper(source, cible, debut, eff, duree)
         verifier_audio(cible)
         obtenu = duree_audio(cible)
         if obtenu < duree - TOLERANCE:
@@ -1934,7 +1990,8 @@ def oeuvres_par_defaut(args, source):
     if args.oeuvre is not None:
         return args.oeuvre
     # le thème peut se lire dans la source ou dans le nom choisi pour la vidéo (« blindtest comedies musicales »)
-    return not (args.liste or getattr(args, "lignes", None)) and bool(THEMES_OEUVRE.search(normaliser(f"{source} {getattr(args, 'nom', '')}")))
+    return not (args.liste or args.audio_dir or getattr(args, "lignes", None)) and bool(
+        THEMES_OEUVRE.search(normaliser(f"{source} {getattr(args, 'nom', '')}")))
 
 
 # ---------- Vidéo YouTube complète (extrait + décompte, puis carte réponse) ----------
@@ -2729,20 +2786,28 @@ def parametres(args):
     if not (isinstance(duree, int) and DUREE_MIN <= duree <= DUREE_MAX):
         raise Erreur(f"Durée impossible : {duree} s (de {DUREE_MIN} à {DUREE_MAX} s, extraits Deezer de 30 s).")
     nombre = args.nombre or nombre_par_defaut(duree)
-    debut = args.debut if duree < DUREE_PREVIEW else 0.0
+    audio_local = bool(getattr(args, "audio_dir", None))
+    if audio_local and args.debut:
+        raise Erreur("--debut ne s'applique pas au dossier audio local : les morceaux commencent à 0 s.")
+    debut = args.debut if duree < DUREE_PREVIEW and not audio_local else 0.0
     suite = musique_continue(duree)
     if debut < 0 or debut > debut_maxi(duree):
         besoin = duree + (DUREE_REPONSE if suite else 0)   # au moins 5 s de musique pendant la réponse
         raise Erreur(f"Décalage impossible : {secondes(debut)} s + {besoin} s dépasse les {DUREE_PREVIEW} s "
                      f"de l'extrait Deezer (maximum {debut_maxi(duree)} s pour cette durée).")
     # durée réelle du fichier : la devinette, plus la suite de l'extrait jusqu'au bout pendant la réponse
-    longueur = DUREE_PREVIEW - debut if suite else duree
+    if audio_local and suite:
+        longueur = duree + DUREE_REPONSE
+    else:
+        longueur = DUREE_PREVIEW - debut if suite else duree
     return duree, nombre, debut, longueur
 
 
 def selectionner(args, nombre, bloques, notes):
     """Choisit les titres (sans rien télécharger). Renvoie (candidats dans l'ordre, description de la source)."""
-    if args.theme:
+    if getattr(args, "audio_dir", None):
+        cands, source = source_audio_locale(args.audio_dir, nombre, bloques, args, notes)
+    elif args.theme:
         cands, source = source_theme(args.theme, nombre, bloques, args, notes)
     elif args.playlist:
         cands, source = source_playlist(args.playlist, nombre, bloques, args, notes)
@@ -2766,7 +2831,7 @@ def entete_lancement(args, duree, nombre, debut):
     afficher(f"\nFormat : {nombre} extraits de {duree} s"
              + (f" (départ à {secondes(debut)} s)" if debut else "")
              + (" — MODE ESSAI (historique non modifié)" if args.essai else ""))
-    if bloques and not (args.liste or getattr(args, "lignes", None)):
+    if bloques and not (args.liste or args.audio_dir or getattr(args, "lignes", None)):
         afficher(f"{len(bloques)} titres bloqués par l'historique ({args.blocage} derniers lancements).")
     return bloques
 
@@ -2955,17 +3020,20 @@ def menu(args):
     afficher("  2) Playlist Deezer précise (lien ou numéro)")
     afficher("  3) Ma liste de titres (fichier texte « Artiste - Titre »)")
     afficher("  4) Playlist Spotify (lien) : titres retrouvés sur Deezer")
-    src = demander("Votre choix : ", {"1", "2", "3", "4"})
+    afficher("  5) Dossier de fichiers audio complets (noms « Artiste - Titre »)")
+    src = demander("Votre choix : ", {"1", "2", "3", "4", "5"})
     if src == "1":
         args.theme = demander("Thème : ")
     elif src == "2":
         args.playlist = demander("Lien ou numéro de la playlist : ")
     elif src == "4":
         args.spotify = demander("Lien de la playlist Spotify : ")
+    elif src == "5":
+        args.audio_dir = demander("Dossier audio (vous pouvez le glisser dans la fenêtre) : ")
     else:
         args.liste = demander("Fichier liste (vous pouvez le glisser dans la fenêtre) [liste.txt] : ",
                               defaut="liste.txt")
-    if debut_maxi(args.duree) > 0:
+    if src != "5" and debut_maxi(args.duree) > 0:
         maxi = debut_maxi(args.duree)
         while True:
             rep = demander(f"Décalage de départ en secondes, de 0 à {maxi} [0] : ", defaut="0")
@@ -2976,7 +3044,7 @@ def menu(args):
             except ValueError:
                 pass
             afficher("  Réponse non valide.")
-    if args.liste or args.spotify:
+    if args.liste or args.spotify or args.audio_dir:
         args.melanger = demander("Mélanger l'ordre des titres de la liste ? (o/N) : ",
                                  defaut="n").lower().startswith("o")
     fond, decompte, erreur = fichiers_video(args.duree)
@@ -2989,7 +3057,7 @@ def menu(args):
                                   defaut="o").lower().startswith("n")
         if args.video:
             args.nom = demander("Nom de la vidéo [blindtest] : ", defaut="blindtest")
-    if not args.liste:
+    if not (args.liste or args.audio_dir):
         args.oeuvre = question_oeuvre()
     args.essai = demander("Mode essai (dossier essai_..., sans historique) ? (o/N) : ",
                           defaut="n").lower().startswith("o")
@@ -2997,7 +3065,7 @@ def menu(args):
 
 
 def analyseur():
-    p = argparse.ArgumentParser(description="Extraits de blind test via Deezer")
+    p = argparse.ArgumentParser(description="Générateur de blind test")
     p.add_argument("fichier", nargs="?", help="fichier liste 'Artiste - Titre' (équivaut à --liste)")
     p.add_argument("--option", type=int, choices=[1, 2, 3], help="1 = 50×10 s, 2 = 35×20 s, 3 = 25×30 s")
     p.add_argument("--duree", type=int, choices=range(DUREE_MIN, DUREE_MAX + 1), metavar="N",
@@ -3006,6 +3074,7 @@ def analyseur():
     p.add_argument("--playlist", help="lien ou numéro de playlist Deezer")
     p.add_argument("--spotify", help="lien de playlist Spotify (titres retrouvés sur Deezer)")
     p.add_argument("--liste", help="fichier texte, une ligne 'Artiste - Titre' par morceau")
+    p.add_argument("--audio-dir", help="dossier local de fichiers audio complets, nommés 'Artiste - Titre'")
     p.add_argument("--essai", action="store_true", help="écrire dans essai_XXs, sans toucher à l'historique")
     p.add_argument("--creer-slides", action="store_true",
                    help="créer les slides d'intro et de fin (dossier slides)")
@@ -3014,7 +3083,8 @@ def analyseur():
     p.add_argument("--video-seule", action="store_true",
                    help="monter la vidéo à partir des extraits existants (avec --option)")
     p.add_argument("--annuler", action="store_true", help="annuler le dernier lancement de l'historique")
-    p.add_argument("--debut", type=float, default=0, help="décalage de départ en s (durées de moins de 30 s)")
+    p.add_argument("--debut", type=float, default=0,
+                   help="décalage dans l'aperçu Deezer en s (non applicable aux fichiers locaux)")
     p.add_argument("--max-artiste", type=int, default=2, help="titres max par artiste (défaut 2)")
     p.add_argument("--top", type=float, default=50, help="garder les X %% plus populaires (défaut 50)")
     p.add_argument("--blocage", type=int, default=2, help="lancements pendant lesquels un titre est bloqué (défaut 2)")
@@ -3047,7 +3117,7 @@ def main():
         args.liste = args.fichier
 
     interactif = len(sys.argv) == 1 or (args.liste and args.option is None and args.duree is None
-                                       and not (args.theme or args.playlist))
+                                       and not (args.theme or args.playlist or args.audio_dir))
     code = 0
     try:
         if len(sys.argv) == 1:
@@ -3063,8 +3133,8 @@ def main():
         elif args.annuler:
             annuler_dernier()
         else:
-            if sum(bool(x) for x in (args.liste, args.theme, args.playlist, args.spotify)) != 1:
-                p.error("indiquez une seule source : --theme, --playlist, --spotify ou --liste.")
+            if sum(bool(x) for x in (args.liste, args.theme, args.playlist, args.spotify, args.audio_dir)) != 1:
+                p.error("indiquez une seule source : --theme, --playlist, --spotify, --liste ou --audio-dir.")
             if args.option is None and args.duree is None:
                 if not interactif:
                     p.error("indiquez le format : --option 1, 2 ou 3 (ou --duree N).")
