@@ -140,6 +140,10 @@
     font: 800 2.6vh "Segoe UI", sans-serif; color: #1b1300; background: linear-gradient(90deg, #f2b632, #ffe08a);
     border: 0; border-radius: 99px; padding: 1.6vh 3vw; box-shadow: 0 0 4vh rgba(242, 182, 50, .6);
     animation: battre 1.2s ease-in-out infinite; }
+  #erreurSon { position: fixed; left: 50%; bottom: 3vh; transform: translateX(-50%); z-index: 10;
+    width: min(92vw, 800px); padding: 1.6vh 2vw; border: 1px solid rgba(255, 143, 168, .7);
+    border-radius: 1.2vh; background: rgba(122, 31, 58, .96); color: #fff; text-align: center;
+    font: 700 2.2vh "Segoe UI", sans-serif; }
   #perdu { position: fixed; inset: 0 0 auto 0; z-index: 9; background: #7a1f3a; color: #fff; text-align: center;
     font: 700 2.6vh "Segoe UI", sans-serif; padding: 1.6vh 2vw; box-shadow: 0 1vh 3vh rgba(0, 0, 0, .5); }
   #petitQr { position: fixed; right: 2vw; bottom: 2vh; background: #fff; padding: .8vh; border-radius: 1vh; opacity: .9; }
@@ -214,6 +218,7 @@
   </section>
 </main>
 <button id="activerSon" type="button" hidden>🔊 Cliquez ici une fois pour activer le son de l'écran</button>
+<div id="erreurSon" role="alert" hidden></div>
 <div id="perdu" hidden>Connexion à l'application perdue. Vérifiez que Blind test est toujours lancé. Reconnexion…</div>
 <button id="pleinEcran" type="button" title="Plein écran (touche F)">⛶ Plein écran</button>
 <div id="petitQr" hidden><div id="petitQrCode"></div><span>Rejoindre</span></div>
@@ -226,8 +231,43 @@ const LETTRES = ["A", "B", "C", "D"];
 let etat = null, fin = 0, questionJouee = null, qrCible = null, enPause = false, resultatsVus = null, finVue = false;
 const COULEURS_EQ = ["#e5486b", "#3f8cff", "#f2b632", "#2fbf71"];
 const AIDE = $("aideAttente").textContent;
+const ERREURS_AUDIO = {
+  2: "Chargement impossible. Vérifiez la connexion à l’ordinateur.",
+  3: "Le fichier audio est illisible. Recréez le blind test pour remplacer cet extrait.",
+  4: "Ce navigateur ne prend pas en charge le format de cet extrait."
+};
 
 function echapper(t) { const d = document.createElement("div"); d.textContent = t === null || t === undefined ? "" : t; return d.innerHTML.replace(/"/g, "&quot;").replace(/'/g, "&#39;"); }
+function afficherErreurAudio(message) {
+  $("activerSon").hidden = true;
+  $("erreurSon").textContent = message;
+  $("erreurSon").hidden = false;
+}
+function afficherErreurMedia() {
+  const erreur = $("son").error;
+  if (!erreur || erreur.code === 1) return;
+  const detail = ERREURS_AUDIO[erreur.code] || "Une erreur inconnue a empêché la lecture.";
+  afficherErreurAudio(`Audio de la question ${etat?.numero || ""} : ${detail}`);
+}
+function signalerErreurLecture(erreur) {
+  if ($("son").error && $("son").error.code !== 1) {
+    afficherErreurMedia();
+  } else if (erreur?.name === "NotAllowedError") {
+    $("erreurSon").hidden = true;
+    $("activerSon").hidden = false;
+  } else if (erreur?.name !== "AbortError") {
+    afficherErreurAudio("La lecture de cet extrait a échoué. Réessayez ou recréez le blind test.");
+  }
+}
+function lireSon(audio) {
+  const lecture = audio.play();
+  if (lecture && typeof lecture.then === "function") {
+    lecture.then(() => {
+      $("activerSon").hidden = true;
+      $("erreurSon").hidden = true;
+    }).catch(signalerErreurLecture);
+  }
+}
 function afficherSection(nom) {
   for (const s of ["attente", "question", "resultats", "fin"]) $(s).hidden = s !== nom;
   $("petitQr").hidden = nom !== "resultats";          // pendant les questions, il cacherait la carte D
@@ -292,6 +332,7 @@ function fondu(audio) {
     if (k < 1) requestAnimationFrame(pas); else { audio.pause(); audio.volume = 1; } };
   requestAnimationFrame(pas);
 }
+$("son").addEventListener("error", afficherErreurMedia);
 
 function dessinerQr() {                                // QR code = adresse + code : scanner suffit pour jouer
   if (!window.URL_JOUEUR || !window.CODE) return;
@@ -350,11 +391,11 @@ function rendre(e) {
       if (e.choix) cartes($("choix"), e.choix, null, -1, e.forme);
       if (e.lettres) $("choix").querySelectorAll(".titre, .artiste").forEach((x) => { x.dataset.plein = x.textContent; x.textContent = masquer(x.textContent, 0); });
       const son = $("son"); son.src = `/audio/${e.audio}?cle=${encodeURIComponent(cle)}`;
-      son.currentTime = 0; son.volume = 1; son.play().catch(() => { $("activerSon").hidden = false; });
+      son.currentTime = 0; son.volume = 1; $("erreurSon").hidden = true; lireSon(son);
     }
     const son = $("son");
     if (e.pause && !son.paused) son.pause();
-    else if (!e.pause && enPause && son.paused && !son.ended) son.play().catch(() => {});
+    else if (!e.pause && enPause && son.paused && !son.ended) lireSon(son);
     enPause = !!e.pause;
   } else if (e.phase === "resultats") {
     afficherSection("resultats");
@@ -462,11 +503,11 @@ setTimeout(() => {
 }, 1000);
 $("activerSon").onclick = debloquerSon;
 
-$("lancer").onclick = () => { $("son").play().catch(() => {}); action("suivant"); };
+$("lancer").onclick = () => { lireSon($("son")); action("suivant"); };
 $("suivant").onclick = () => action("suivant");
 $("pause").onclick = () => action("pause");
 $("reveler").onclick = () => action("reveler");
-$("reecouter").onclick = () => { const s = $("son"); s.currentTime = 0; s.volume = 1; if (!(etat && etat.pause)) s.play().catch(() => {}); };
+$("reecouter").onclick = () => { const s = $("son"); s.currentTime = 0; s.volume = 1; if (!(etat && etat.pause)) lireSon(s); };
 $("rejouer").onclick = () => { if (confirm("Rejouer ce blind test avec les mêmes joueurs ? Les scores repartent à zéro.")) action("rejouer"); };
 function basculerPleinEcran() {
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});

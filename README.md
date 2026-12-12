@@ -187,6 +187,7 @@ programmes gratuits (à installer une fois) :
 |---|---|
 | Les téléphones ne trouvent pas la partie | Ils doivent être sur le **même Wi-Fi** que le PC (pas le Wi-Fi « invité » de la box, qui isole les appareils). Vérifiez l'autorisation du pare-feu (voir l'installation), ou choisissez le mode **Internet**. |
 | Pas de son sur l'écran | Cliquez une fois n'importe où sur la page de l'écran de jeu. Vérifiez le volume du PC / de la télé. |
+| Un extrait est déformé | Recréez le blind test pour remplacer un éventuel fichier audio illisible. Si le même titre reste déformé, le défaut est probablement déjà présent dans l'extrait Deezer fourni. |
 | « Python est introuvable » | Relancez `Installer.bat` (ou `Installer (Mac).command`), ou redémarrez l'ordinateur après l'installation. |
 | Mac : « impossible d'ouvrir … développeur non identifié » | Clic droit sur le fichier → « Ouvrir », ou Réglages Système → Confidentialité et sécurité → « Ouvrir quand même ». |
 | « Introuvable : ffmpeg » | Relancez `Installer.bat` (Mac : `Installer (Mac).command`), ou copiez `ffmpeg.exe` et `ffprobe.exe` dans le dossier du blind test. |

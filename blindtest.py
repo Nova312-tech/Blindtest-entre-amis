@@ -1504,12 +1504,23 @@ def duree_audio(fichier):
         return 0.0
 
 
+def verifier_audio(fichier):
+    """Décode tout le fichier et signale les erreurs que ffprobe ne détecte pas avec la seule durée."""
+    r = subprocess.run(
+        [OUTILS["ffmpeg"], "-hide_banner", "-loglevel", "error", "-xerror", "-i", str(fichier),
+         "-map", "0:a:0", "-f", "null", "-"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if r.returncode:
+        detail = (r.stderr.strip().splitlines() or ["erreur de décodage inconnue"])[-1]
+        raise Erreur(f"fichier audio endommagé ou illisible ({detail})")
+
+
 def decouper(source, cible, debut, eff, duree):
     """Découpe `eff` secondes, puis complète par du silence jusqu'à `duree` exactement :
     tous les extraits d'un format ont la même durée que les clips du modèle CapCut."""
     fin_fondu = max(eff - FONDU, 0)
     filtre = (f"afade=t=in:st=0:d={FONDU},afade=t=out:st={fin_fondu:.3f}:d={FONDU},"
-              f"loudnorm=I=-14:TP=-1:LRA=11,aresample=44100,apad=whole_dur={duree},atrim=0:{duree}")
+              f"loudnorm=I=-14:TP=-2:LRA=11,aresample=44100,apad=whole_dur={duree},atrim=0:{duree}")
     r = subprocess.run(
         [OUTILS["ffmpeg"], "-hide_banner", "-loglevel", "error", "-y",
          "-ss", f"{debut:.3f}", "-t", f"{eff:.3f}", "-i", str(source),
@@ -1533,11 +1544,13 @@ def traiter(cand, cible, tmp, debut, duree):
             url = api(f"/track/{cand['id']}").get("preview")     # lien expiré : on le redemande
             if not url or not telecharger(url, brut):
                 return "extrait indisponible"
+        verifier_audio(brut)
         dispo = duree_audio(brut) - debut
         if dispo < duree - TOLERANCE:
             return f"extrait trop court ({max(dispo, 0):.1f} s disponibles)"
         eff = min(duree, dispo)
         decouper(brut, cible, debut, eff, duree)
+        verifier_audio(cible)
         obtenu = duree_audio(cible)
         if obtenu < duree - TOLERANCE:
             return f"extrait trop court après découpe ({obtenu:.1f} s)"

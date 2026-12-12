@@ -58,6 +58,21 @@ class JeuTests(unittest.TestCase):
                 self.assertTrue(fichier.exists())
                 self.assertFalse(bt.spotify_etat()["connecte"])
 
+    def test_extrait_illisible_est_rejete_avec_erreur_de_decodage(self):
+        with tempfile.TemporaryDirectory() as temporaire:
+            cible = Path(temporaire) / "01.mp3"
+            with patch.object(bt, "OUTILS", {"ffmpeg": "ffmpeg"}):
+                with patch.object(bt, "lien_expire", return_value=False):
+                    with patch.object(bt, "telecharger", return_value=True):
+                        with patch.object(bt.subprocess, "run",
+                                          return_value=SimpleNamespace(returncode=1, stderr="decode error")) as commande:
+                            raison = bt.traiter(
+                                {"id": "123", "preview": "https://audio.example/preview.mp3"},
+                                cible, temporaire, 0, 10)
+
+            self.assertIn("fichier audio endommagé ou illisible", raison)
+            self.assertIn("-xerror", commande.call_args.args[0])
+
     def test_vote_recu_est_confirme_et_score_calcule(self):
         with tempfile.TemporaryDirectory() as temporaire:
             dossier = Path(temporaire)
@@ -328,6 +343,28 @@ class JeuTests(unittest.TestCase):
             serveur.shutdown()
             fil.join()
             serveur.server_close()
+
+    def test_audio_hote_sert_une_plage_partielle(self):
+        with tempfile.TemporaryDirectory() as temporaire:
+            dossier = Path(temporaire)
+            (dossier / "01.mp3").write_bytes(b"0123456789")
+            app = SimpleNamespace(cle_hote="cle-test", partie=SimpleNamespace(dossier=dossier))
+            serveur = ThreadingHTTPServer(("127.0.0.1", 0), jeu.fabriquer_gestionnaire(app))
+            fil = threading.Thread(target=serveur.serve_forever)
+            fil.start()
+            try:
+                demande = urllib.request.Request(
+                    f"http://127.0.0.1:{serveur.server_port}/audio/01.mp3?cle=cle-test",
+                    headers={"Range": "bytes=2-5"},
+                )
+                with urllib.request.urlopen(demande) as reponse:
+                    self.assertEqual(reponse.status, 206)
+                    self.assertEqual(reponse.headers["Content-Range"], "bytes 2-5/10")
+                    self.assertEqual(reponse.read(), b"2345")
+            finally:
+                serveur.shutdown()
+                fil.join()
+                serveur.server_close()
 
     def test_test_connexion_atelier_interroge_deezer(self):
         app = SimpleNamespace(

@@ -97,17 +97,22 @@
   #voileBrouillard { z-index: 4; background: rgba(220, 232, 255, .48); backdrop-filter: blur(10px);
     animation: dissiper 8s ease-out 2s both; }
   @keyframes dissiper { 0%, 20% { opacity: 1; backdrop-filter: blur(12px); } 100% { opacity: 0; backdrop-filter: blur(0); } }
-  #effetTomate { z-index: 5; overflow: hidden; animation: tomatePasse 8s ease-out 2s both; }
-  #effetTomate .eclaboussure { position: absolute; left: 4%; top: 24%; width: 92%; height: 46%;
+  #effetTomate { z-index: 5; overflow: hidden; animation: tomatePasse 10s ease-out both; }
+  #effetTomate .eclaboussure { position: absolute; left: -6%; top: 13%; width: 112%; height: 74%;
     border-radius: 42% 58% 64% 36% / 52% 36% 64% 48%; transform: rotate(-12deg);
-    background: rgba(232, 72, 65, .88); box-shadow: 0 0 0 10px rgba(255, 130, 76, .58), 0 0 0 22px rgba(232, 72, 65, .25); }
-  #effetTomate .emojiTomate { position: absolute; left: 12%; top: 16%; font-size: 72px;
-    filter: drop-shadow(0 6px 5px rgba(0, 0, 0, .45)); animation: tomateVole 8s ease-out 2s both; }
-  @keyframes tomatePasse { 0%, 20% { opacity: 0; } 25%, 72% { opacity: .96; } 100% { opacity: 0; } }
+    background: rgba(232, 72, 65, .94); box-shadow: 0 0 0 12px rgba(255, 130, 76, .68), 0 0 0 26px rgba(232, 72, 65, .38); }
+  #effetTomate .eclaboussure::before, #effetTomate .eclaboussure::after { content: ""; position: absolute;
+    width: 20%; height: 36%; border-radius: 50%; background: rgba(232, 72, 65, .94); }
+  #effetTomate .eclaboussure::before { left: 7%; top: -18%; }
+  #effetTomate .eclaboussure::after { right: 6%; bottom: -16%; }
+  #effetTomate .emojiTomate { position: absolute; left: 8%; top: 8%; font-size: clamp(72px, 23vw, 128px);
+    filter: drop-shadow(0 6px 5px rgba(0, 0, 0, .45)); animation: tomateVole 10s ease-out both; }
+  @keyframes tomatePasse { 0%, 14% { opacity: 0; } 18%, 88% { opacity: .98; } 100% { opacity: 0; } }
   @keyframes tomateVole { 0% { transform: translate(-45vw, -30vh) rotate(-180deg) scale(.5); }
-    25% { transform: translate(20vw, 4vh) rotate(25deg) scale(1.15); }
-    72% { transform: translate(50vw, 12vh) rotate(150deg) scale(.85); }
-    100% { transform: translate(85vw, 22vh) rotate(250deg) scale(.65); } }
+    18% { transform: translate(20vw, 8vh) rotate(25deg) scale(1.4); }
+    55% { transform: translate(48vw, 18vh) rotate(150deg) scale(1.15); }
+    88% { transform: translate(88vw, 26vh) rotate(250deg) scale(.8); }
+    100% { transform: translate(105vw, 30vh) rotate(310deg) scale(.65); } }
   #rideauCinema { z-index: 7; display: flex; }
   #rideauCinema span { width: 50%; background: repeating-linear-gradient(90deg, #771a39 0 18px, #9c2444 18px 36px);
     box-shadow: inset 0 0 30px rgba(0, 0, 0, .45); }
@@ -116,9 +121,10 @@
   @keyframes rideauGauche { 0%, 25% { transform: scaleX(1); } 100% { transform: scaleX(0); } }
   @keyframes rideauDroite { 0%, 25% { transform: scaleX(1); } 100% { transform: scaleX(0); } }
   @media (prefers-reduced-motion: reduce) {
-    #voileBrouillard, #effetTomate, #effetTomate .emojiTomate, #rideauCinema span {
+    #voileBrouillard, #rideauCinema span {
       animation-duration: .01ms !important; animation-iteration-count: 1 !important;
     }
+    #effetTomate, #effetTomate .emojiTomate { animation: none !important; }
   }
   .pouvoir { width: min(100%, 520px); margin: 8px auto 0; padding: 12px; border-radius: 14px;
     background: rgba(199, 162, 255, .12); border: 1px solid rgba(199, 162, 255, .3); }
