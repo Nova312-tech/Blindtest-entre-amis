@@ -1,5 +1,16 @@
 # Nouveautés
 
+## Version 2.2.0
+
+- **Dossier audio local** : nouvelle source dans l’atelier pour utiliser vos propres fichiers (MP3, M4A, WAV,
+  FLAC, OGG, AAC, OPUS, WMA, AIFF, ALAC), qui restent sur le PC. Aussi disponible avec l’option `--audio-dir`.
+- **Tags lus automatiquement** : titre, artiste, album, année, langue, pays et œuvre (tags « work » ou bande
+  originale) ; à défaut, le nom de fichier `Artiste - Titre` est utilisé. Un quiz déjà préparé à partir de
+  fichiers locaux est reconnu comme prêt.
+- **Son plus fiable** : chaque extrait est entièrement décodé pour écarter les fichiers endommagés, la
+  normalisation garde plus de marge, et l’écran de jeu affiche un message clair si un extrait ne peut pas être lu.
+- **Tomate renforcée** : l’éclaboussure masque la majorité des réponses pendant 7 secondes.
+
 ## Version 2.1.0
 
 - **Installation Windows autonome** : nouvel installateur avec FFmpeg, ffprobe, Cloudflare et les pages du jeu
