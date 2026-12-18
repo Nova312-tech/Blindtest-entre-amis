@@ -167,6 +167,30 @@ class JeuTests(unittest.TestCase):
                 )
             jeu.actualiser_quiz(dossier, [1])
 
+    def test_infos_lot_reconnait_un_quiz_local_deja_prepare(self):
+        with tempfile.TemporaryDirectory() as temporaire:
+            dossier = Path(temporaire) / "extraits_20s"
+            dossier.mkdir()
+            lot = [{
+                "artiste": "Artiste local", "titre": "Chanson locale", "audio_local": True,
+            }]
+            quiz = {
+                "version": jeu.VERSION_QUIZ,
+                "empreinte": [jeu.empreinte_piste(lot[0])],
+                "questions": [{"numero": 1, "audio": "01.mp3"}],
+            }
+            (dossier / "lot.json").write_text(json.dumps(lot), encoding="utf-8")
+            (dossier / "quiz.json").write_text(json.dumps(quiz), encoding="utf-8")
+            (dossier / "reponses.txt").write_text(
+                "Blind test du 12/12/2026 12:00\n\nFormat : 1 extraits de 20 s\nSource : fichiers locaux\n",
+                encoding="utf-8",
+            )
+
+            infos = jeu.infos_lot(dossier)
+
+            self.assertTrue(infos["quiz"])
+            self.assertEqual(infos["a_verifier"], 0)
+
     def test_enrichissement_local_utilise_annee_pays_et_langue_des_tags(self):
         with tempfile.TemporaryDirectory() as temporaire:
             dossier = Path(temporaire)

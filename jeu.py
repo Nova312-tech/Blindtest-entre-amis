@@ -1665,7 +1665,7 @@ def infos_lot(d):
     quiz_pret = False
     try:
         quiz = json.loads((d / "quiz.json").read_text(encoding="utf-8"))
-        quiz_pret = quiz.get("version") == VERSION_QUIZ and quiz.get("empreinte") == [c.get("id") for c in lot]
+        quiz_pret = quiz.get("version") == VERSION_QUIZ and quiz.get("empreinte") == [empreinte_piste(c) for c in lot]
     except (OSError, ValueError):
         pass
     a_verifier = lire_texte(d / "propositions_a_verifier.txt")
