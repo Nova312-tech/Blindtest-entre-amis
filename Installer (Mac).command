@@ -38,6 +38,14 @@ else
   "$BREW" install ffmpeg || echec
 fi
 
+# --- yt-dlp (optional: YouTube playlists only) ---
+if command -v yt-dlp >/dev/null 2>&1; then
+  echo "[OK] yt-dlp est déjà installé."
+else
+  echo "[..] Installation de yt-dlp (playlists YouTube, facultatif)..."
+  "$BREW" install yt-dlp || echo "[!!] yt-dlp non installé : seules les playlists YouTube seront indisponibles."
+fi
+
 # --- desktop shortcut ---
 xattr -dr com.apple.quarantine . 2>/dev/null
 chmod +x "Blind test (Mac).command" "Installer (Mac).command"

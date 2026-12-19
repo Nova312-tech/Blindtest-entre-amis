@@ -21,6 +21,7 @@ import random
 import re
 import secrets
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -96,6 +97,9 @@ def meme(a, b):
     return bt.normaliser(a) == bt.normaliser(b)
 
 
+# mode difficile : il faut reconnaître la chanson précise (titre ET artiste, ou le bon titre parmi 4 du même
+# artiste), avec les artistes les plus proches en premier ; le titre n'est jamais donné
+FORMES_DIFFICILES = ("grille", "meme_artiste", "differents")
 FORMES = {
     # forme : consigne affichée (None = « titre et artiste », pas de consigne particulière)
     "grille": None,                                   # 2 artistes x 2 titres
@@ -217,7 +221,7 @@ class Profils:
         tmp = FICHIER_PROFILS.with_suffix(".tmp")
         with self.verrou:
             tmp.write_text(json.dumps(self.connus, ensure_ascii=False, indent=0), encoding="utf-8")
-        tmp.replace(FICHIER_PROFILS)
+        bt.remplacer_fichier(tmp, FICHIER_PROFILS)
 
 
 class Ressources:
@@ -279,9 +283,14 @@ VARIANTE = re.compile(r"\b(remix|rmx|mix|live|version|edit|acoustic|acoustique|i
 
 
 def propre(titre):
-    """Titre affiché sur les cartes : sans « (feat. X) », « (From "Film") », « - Remastered 2011 »."""
+    """Titre affiché sur les cartes : sans « (feat. X) », « (From "Film") », « - Remastered 2011 », ni ce qui le
+    ferait repérer au milieu de titres courts : « Finale: I Will Follow Him ["Chariot"] » -> « I Will Follow Him »,
+    « Cups (Pitch Perfect’s “When I’m Gone”) » -> « Cups »."""
     t = re.sub(r"\s*[\(\[]\s*(feat\.?|ft\.?|with|from|remaster)[^\)\]]*[\)\]]", "", titre, flags=re.I)
+    t = re.sub(r"\s*[\(\[][^\(\)\[\]]*[\"“”«»][^\(\)\[\]]*[\)\]]", "", t)     # parenthèse avec guillemets
     t = re.sub(r"\s+[-–—]\s+[^-–—]*\b(remaster\w*|version)\b.*$", "", t, flags=re.I)
+    t = re.sub(r"^(finale?|medley|reprise|prologue|epilogue|ouverture|overture|entr'?acte|"
+               r"act[e]? [ivx\d]+)\s*[:–—-]\s+", "", t.strip(), flags=re.I)
     return t.strip() or titre
 
 
@@ -429,7 +438,7 @@ def choix_oeuvres(c, pool, res, rang):
     return {"grille": grille, "meme_artiste": meme_artiste, "meme_titre": meme_titre, "differents": differents}
 
 
-def choix_artistes(c, pool, res, oeuvres_lot, suivi, rang):
+def choix_artistes(c, pool, res, oeuvres_lot, suivi, rang, difficile=False):
     """Formes « titre + artiste », sans fausse proposition qui serait juste elle aussi, ni artiste qui
     détonne (voix de femme parmi trois voix d'hommes, troupe parmi des solistes)."""
     artiste, titre = titre_affiche(c)
@@ -464,17 +473,20 @@ def choix_artistes(c, pool, res, oeuvres_lot, suivi, rang):
     autres_titres = distincts(hors_spoil(originaux(res.top(aid)[:15])), [titre]) if aid else []
     random.shuffle(autres_titres)
     voisins = [(i, n) for i, n in (res.voisins(aid) if aid else []) if not meme(n, artiste)]
-    random.shuffle(voisins)
+    if not difficile:
+        random.shuffle(voisins)
     lot_autres = [(i, x) for i, x in enumerate(pool) if x is not c and not meme(titre_affiche(x)[0], artiste)]
     random.shuffle(lot_autres)
     candidats = [n for _, n in voisins] or [titre_affiche(x)[0] for _, x in lot_autres]
 
-    def chanson_de(i, x):
-        """Titre déjà joué, sinon une autre chanson de cet artiste qui n'est pas dans la partie."""
-        if i < rang:
+    def chanson_de(i, x, jouee_permise=True):
+        """Titre déjà joué (une seule fois par question : avec plusieurs, la bonne réponse serait « celle qu'on
+        n'a pas encore entendue »), sinon une autre chanson de cet artiste qui n'est pas dans la partie."""
+        if i < rang and jouee_permise:
             return titre_affiche(x)[1]
         id_x = res.piste(x["id"]).get("artist", {}).get("id")
-        return next(iter(hors_spoil(originaux(res.top(id_x)[:10])) if id_x else []), None)
+        exclus = [titre_affiche(x)[1]] if i < rang else []
+        return next(iter(distincts(hors_spoil(originaux(res.top(id_x)[:10])), exclus) if id_x else []), None)
 
     def noms_valables(nb, titres=()):
         pris = []
@@ -514,22 +526,25 @@ def choix_artistes(c, pool, res, oeuvres_lot, suivi, rang):
                 t = random.choice(chansons[:6])
                 choix.append((nom, t))
                 pris.append(t)
+        jouees = 0
         for i, x in lot_autres:                          # complément : autres artistes de la partie
             if len(choix) == 4:
                 break
             a = titre_affiche(x)[0]
             if any(meme(a, y) for y, _ in choix) or not valable(a):
                 continue
-            t = chanson_de(i, x)
+            t = chanson_de(i, x, jouees == 0)
             if t and distincts([t], pris):
                 choix.append((a, t))
                 pris.append(t)
+                if i < rang and bt.normaliser_titre(t) == bt.normaliser_titre(titre_affiche(x)[1]):
+                    jouees += 1
         return multi(choix) if len(choix) == 4 else None
 
     return {"grille": grille, "meme_artiste": meme_artiste, "meme_titre": meme_titre, "differents": differents}
 
 
-def proposer(c, pool, res, oeuvres_lot, preferee=None, rang=0):
+def proposer(c, pool, res, oeuvres_lot, preferee=None, rang=0, difficile=False):
     """4 propositions (dont la bonne) selon la forme préférée, ou une autre si elle est impossible.
     Renvoie un dict : forme, mode (« oeuvre » ou « artiste »), choix, bonne, doute."""
     bt.verifier_annulation()
@@ -537,6 +552,8 @@ def proposer(c, pool, res, oeuvres_lot, preferee=None, rang=0):
     random.shuffle(ordre)                                # les autres formes en repli, dans le désordre
     if c.get("oeuvre"):
         ordre = ["meme_titre", "differents", "grille", "meme_artiste"]
+    if difficile:                                        # « Qui chante ? » seulement en dernier recours
+        ordre = list(FORMES_DIFFICILES) + ["meme_titre"]
     if preferee in ordre:
         ordre.remove(preferee)
         ordre.insert(0, preferee)
@@ -545,7 +562,8 @@ def proposer(c, pool, res, oeuvres_lot, preferee=None, rang=0):
         essais.append(("oeuvre", (c["oeuvre"], (c.get("titre_court") or c["titre"]).strip()),
                        lambda s: choix_oeuvres(c, pool, res, rang)))
     else:
-        essais.append(("artiste", titre_affiche(c), lambda s: choix_artistes(c, pool, res, oeuvres_lot, s, rang)))
+        essais.append(("artiste", titre_affiche(c),
+                       lambda s: choix_artistes(c, pool, res, oeuvres_lot, s, rang, difficile=difficile)))
     for mode, bonne, fabrique in essais:
         suivi = {"doute": False}
         fabriques = fabrique(suivi)
@@ -564,33 +582,70 @@ def proposer(c, pool, res, oeuvres_lot, preferee=None, rang=0):
             "doute": True}
 
 
-def proposer_local(c, pool, leurres, rang=0):
-    """Prépare des propositions avec les titres locaux déjà révélés ou gardés comme remplaçants."""
+def proposer_local(c, pool, leurres, rang=0, difficile=False):
+    """Propositions d'un dossier audio local : d'abord les morceaux gardés hors de la partie (leurres), avec au
+    plus UNE réponse déjà jouée ; sinon la bonne réponse serait « la seule qu'on n'a pas encore entendue »."""
     a_venir = reponses_a_venir(pool, rang)
-    candidats = list(pool[:rang]) + list(leurres)
-    random.shuffle(candidats)
+
+    def proximite(x):
+        score = 0
+        if bt.normaliser(x.get("genre") or "") == bt.normaliser(c.get("genre") or "") and x.get("genre"):
+            score += 4
+        if bt.normaliser(x.get("album") or "") == bt.normaliser(c.get("album") or "") and x.get("album"):
+            score += 3
+        try:
+            if x.get("annee") and c.get("annee") and abs(int(str(x["annee"])[:4]) - int(str(c["annee"])[:4])) <= 5:
+                score += 2
+        except ValueError:
+            pass
+        if x.get("oeuvre") and c.get("oeuvre") and meme_oeuvre(x["oeuvre"], c["oeuvre"]):
+            score += 2
+        if x.get("pays") and c.get("pays") and bt.normaliser(x["pays"]) == bt.normaliser(c["pays"]):
+            score += 1
+        return (-score, random.random())
+
+    def ordonner(liste):
+        liste = list(liste)
+        if difficile:
+            liste.sort(key=proximite)
+        else:
+            random.shuffle(liste)
+        return liste
+
+    neufs, joues = ordonner(leurres), ordonner(pool[:rang])
 
     def fabriquer(mode):
         if mode == "oeuvre":
-            bonne = (c["oeuvre"], (c.get("titre_court") or c["titre"]).strip())
-            disponibles = [x for x in candidats if x.get("oeuvre")]
-            paire = lambda x: (x["oeuvre"], (x.get("titre_court") or x["titre"]).strip())
+            bonne = (c["oeuvre"], propre((c.get("titre_court") or c["titre"]).strip()))
+            filtre = lambda x: x.get("oeuvre")
+            paire = lambda x: (x["oeuvre"], propre((x.get("titre_court") or x["titre"]).strip()))
         else:
-            bonne = titre_affiche(c)
-            disponibles = candidats
-            paire = titre_affiche
+            a, t = titre_affiche(c)
+            bonne = (a, propre(t))
+            filtre = lambda x: True
+            paire = lambda x: (titre_affiche(x)[0], propre(titre_affiche(x)[1]))
         choix = [bonne]
         artistes, titres = {bt.normaliser(bonne[0])}, {bt.normaliser_titre(bonne[1])}
-        for x in disponibles:
-            a, t = paire(x)
-            na, nt = bt.normaliser(a), bt.normaliser_titre(t)
-            if not na or not nt or nt in a_venir or na in artistes or nt in titres:
-                continue
-            choix.append((a, t))
-            artistes.add(na)
-            titres.add(nt)
-            if len(choix) == 4:
-                break
+
+        def ajouter(liste, maximum):
+            pris = 0
+            for x in liste:
+                if len(choix) == 4 or pris == maximum:
+                    break
+                if not filtre(x):
+                    continue
+                a, t = paire(x)
+                na, nt = bt.normaliser(a), bt.normaliser_titre(t)
+                if not na or not nt or nt in a_venir or na in artistes or nt in titres:
+                    continue
+                choix.append((a, t))
+                artistes.add(na)
+                titres.add(nt)
+                pris += 1
+
+        ajouter(joues, 1 if neufs and random.random() < 0.5 else 0)   # parfois une ancienne réponse, en piège
+        ajouter(neufs, 3)
+        ajouter(joues, 3)                                # pas assez de morceaux en plus : on complète quand même
         if len(choix) == 4 and symetrique(choix):
             return {"forme": "differents", "mode": mode, "choix": choix, "bonne": bonne, "doute": False}
         return None
@@ -606,7 +661,28 @@ def proposer_local(c, pool, leurres, rang=0):
     return {"forme": None, "mode": "artiste", "choix": [bonne], "bonne": bonne, "doute": True}
 
 
-VERSION_QUIZ = 5        # 3 : œuvres, membres du cast, profils ; 4 : leurres hors du blind test ; 5 : œuvres prioritaires
+VERSION_QUIZ = 6        # 6 : mode difficile (quiz_difficile.json), titres nettoyés (« Finale: », « ["Chariot"] »),
+                        #     au plus une réponse déjà jouée parmi les leurres, dossiers locaux sans élimination
+
+
+def fichier_quiz(dossier, difficile=False):
+    """Le mode difficile a ses propres propositions : il ne remplace pas celles du mode classique."""
+    return Path(dossier) / ("quiz_difficile.json" if difficile else "quiz.json")
+
+
+def lire_quiz_pret(dossier, difficile=False, lot=None):
+    """Quiz déjà préparé et à jour pour ce lot (même version, mêmes titres), sinon None."""
+    try:
+        if lot is None:
+            lot = json.loads((Path(dossier) / "lot.json").read_text(encoding="utf-8"))
+        quiz = json.loads(fichier_quiz(dossier, difficile).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if (isinstance(quiz, dict) and quiz.get("version") == VERSION_QUIZ
+            and quiz.get("empreinte") == [empreinte_piste(c) for c in lot]
+            and bool(quiz.get("difficile")) == bool(difficile)):
+        return quiz
+    return None
 
 
 def empreinte_piste(c):
@@ -640,10 +716,12 @@ def faire_question(n, c, r):
 
 
 def ecrire_quiz(dossier, quiz, a_verifier):
-    fichier = dossier / "quiz.json"
+    fichier = fichier_quiz(dossier, quiz.get("difficile"))
     tmp = fichier.with_suffix(".tmp")
     tmp.write_text(json.dumps(quiz, ensure_ascii=False, indent=1), encoding="utf-8")
-    tmp.replace(fichier)
+    bt.remplacer_fichier(tmp, fichier)
+    if quiz.get("difficile"):                            # la liste « à vérifier » de l'atelier : mode classique
+        return
     verif = dossier / "propositions_a_verifier.txt"
     if a_verifier:
         verif.write_text("Questions du jeu à vérifier avant de jouer\n\n" + "\n".join(sorted(a_verifier)) + "\n",
@@ -652,20 +730,18 @@ def ecrire_quiz(dossier, quiz, a_verifier):
         verif.unlink(missing_ok=True)
 
 
-def preparer_quiz(dossier, regenerer=False):
+def preparer_quiz(dossier, regenerer=False, difficile=False):
     lot_json = dossier / "lot.json"
     if not lot_json.exists():
         raise bt.Erreur(f"Pas de lot.json dans {dossier.name} : fabriquez d'abord un blind test avec blindtest.py.")
     lot = json.loads(lot_json.read_text(encoding="utf-8"))
     empreinte = [empreinte_piste(c) for c in lot]
     local = bool(lot) and all(c.get("audio_local") for c in lot)
-    fichier = dossier / "quiz.json"
-    if fichier.exists() and not regenerer:
-        quiz = json.loads(fichier.read_text(encoding="utf-8"))
-        # propositions d'une version plus ancienne (moins fiables) : refaites automatiquement
-        if quiz.get("empreinte") == empreinte and quiz.get("version") == VERSION_QUIZ:
-            afficher(f"Propositions déjà prêtes ({len(quiz['questions'])} questions).")
-            return quiz
+    # propositions d'une version plus ancienne (moins fiables) : refaites automatiquement
+    quiz = None if regenerer else lire_quiz_pret(dossier, difficile, lot)
+    if quiz:
+        afficher(f"Propositions déjà prêtes ({len(quiz['questions'])} questions).")
+        return quiz
     if not local and not all(empreinte):
         raise bt.Erreur("Ce lot ne contient pas les identifiants Deezer nécessaires pour préparer les choix.")
     afficher(f"Préparation des propositions locales pour {len(lot)} questions..." if local else
@@ -675,15 +751,16 @@ def preparer_quiz(dossier, regenerer=False):
     # formes distribuées comme un paquet de cartes mélangé : aléatoire, mais équilibré sur la partie
     paquet = []
     while len(paquet) < len(lot):
-        tour = list(FORMES)
+        tour = list(FORMES_DIFFICILES if difficile else FORMES)
         random.shuffle(tour)
         paquet += tour
     if local:
         leurres = next((c.get("audio_leurres", []) for c in lot if c.get("audio_leurres")), [])
-        resultats = [proposer_local(lot[r], lot, leurres, r) for r in range(len(lot))]
+        resultats = [proposer_local(lot[r], lot, leurres, r, difficile=difficile) for r in range(len(lot))]
     else:
         with ThreadPoolExecutor(bt.PARALLELE) as ex:
-            resultats = list(ex.map(lambda r: proposer(lot[r], lot, res, oeuvres_lot, paquet[r], r),
+            resultats = list(ex.map(lambda r: proposer(lot[r], lot, res, oeuvres_lot, paquet[r], r,
+                                                        difficile=difficile),
                                     range(len(lot))))
         res.profil.enregistrer()
     questions, formes, a_verifier = [], [], []
@@ -693,14 +770,15 @@ def preparer_quiz(dossier, regenerer=False):
         formes.append(r["forme"])
         if remarque:
             a_verifier.append(remarque)
-    quiz = {"version": VERSION_QUIZ, "empreinte": empreinte, "questions": questions}
+    quiz = {"version": VERSION_QUIZ, "empreinte": empreinte, "difficile": bool(difficile),
+            "questions": questions}
     ecrire_quiz(dossier, quiz, a_verifier)
     noms = {"grille": "grille 2x2", "meme_artiste": "1 artiste", "meme_titre": "4 artistes",
             "differents": "4 différents"}
     repartition = ", ".join(f"{noms[f]} : {formes.count(f)}" for f in FORMES if formes.count(f))
     nb_oeuvres = sum(1 for q in questions if q["mode"] == "oeuvre")
     afficher(f"Propositions prêtes ({repartition}" + (f" ; {nb_oeuvres} sur l'œuvre" if nb_oeuvres else "")
-             + f"), enregistrées dans {dossier.name}/quiz.json.")
+             + f"), enregistrées dans {dossier.name}/{fichier_quiz(dossier, difficile).name}.")
     if a_verifier:
         afficher(f"  {len(a_verifier)} question(s) à vérifier : voir propositions_a_verifier.txt")
     return quiz
@@ -710,10 +788,12 @@ def actualiser_quiz(dossier, numeros):
     """Après une retouche dans l'éditeur : refait seulement les questions modifiées (même forme qu'avant).
     Sans quiz utilisable, prépare tout."""
     lot = json.loads((dossier / "lot.json").read_text(encoding="utf-8"))
+    quiz = {}
     try:
         quiz = json.loads((dossier / "quiz.json").read_text(encoding="utf-8"))
-        utilisable = quiz.get("version") == VERSION_QUIZ and len(quiz.get("questions", [])) == len(lot)
-    except (OSError, ValueError):
+        utilisable = (quiz.get("version") == VERSION_QUIZ and len(quiz.get("questions", [])) == len(lot)
+                      and not quiz.get("difficile"))
+    except (OSError, ValueError, AttributeError):
         utilisable = False
     if not utilisable:
         local = bool(lot) and all(c.get("audio_local") for c in lot)
@@ -749,6 +829,7 @@ def actualiser_quiz(dossier, numeros):
 
 MODES = {
     "classique": ("Classique", "4 propositions, les points baissent avec le temps"),
+    "difficile": ("Difficile – leurres proches", "4 propositions choisies parmi artistes voisins ou œuvres proches"),
     "progressif": ("Lettre par lettre", "les 4 propositions s'écrivent lettre par lettre pendant l'extrait"),
     "annee": ("Trouver l'année", "chacun propose une année de sortie ; plus on est proche, plus on marque"),
     "langue": ("Quelle langue ?", "dans quelle langue la chanson est-elle chantée ?"),
@@ -870,7 +951,7 @@ class Annees:
             bt.DOSSIER_CACHE.mkdir(exist_ok=True)
             tmp = FICHIER_ANNEES.with_suffix(".tmp")
             tmp.write_text(json.dumps(self.connues, ensure_ascii=False, indent=0), encoding="utf-8")
-            os.replace(tmp, FICHIER_ANNEES)
+            bt.remplacer_fichier(tmp, FICHIER_ANNEES)
             self.nouvelles = 0
 
 
@@ -884,7 +965,8 @@ def artiste_et_titre(c):
 
 def enrichir_quiz(dossier, quiz, besoins):
     """Ajoute aux questions ce dont la partie a besoin : la pochette (toujours), et selon le mode l'année de sortie,
-    le pays de l'artiste ou la langue. Gardé dans quiz.json : la deuxième fois, c'est immédiat."""
+    le pays de l'artiste ou la langue. Gardé dans quiz.json (ou quiz_difficile.json) : la deuxième fois, c'est
+    immédiat."""
     lot = json.loads((dossier / "lot.json").read_text(encoding="utf-8"))
     qs = quiz["questions"]
     change = False
@@ -966,9 +1048,10 @@ def enrichir_quiz(dossier, quiz, besoins):
             q["langue"] = lt
         change = True
     if change:
-        tmp = (dossier / "quiz.json").with_suffix(".tmp")
+        fichier = fichier_quiz(dossier, quiz.get("difficile"))
+        tmp = fichier.with_suffix(".tmp")
         tmp.write_text(json.dumps(quiz, ensure_ascii=False, indent=1), encoding="utf-8")
-        tmp.replace(dossier / "quiz.json")
+        bt.remplacer_fichier(tmp, fichier)
     return quiz
 
 
@@ -1008,14 +1091,21 @@ def questions_du_mode(quiz, dossier, mode):
     passees, usage = [], Counter()
     for q, c in zip(qs, lot):
         chanson = bt.texte_reponse(c)
-        if mode in ("classique", "progressif"):
+        if mode in ("classique", "progressif", "difficile"):
             x = dict(q, chanson=chanson)
+            if q.get("forme") == "meme_titre" and q.get("choix") and isinstance(q.get("bonne"), int):
+                # « Qui chante ? » / « De quel film ? » : le même titre écrit 4 fois donnait la moitié de la réponse.
+                # Les cartes ne montrent que les artistes (ou les œuvres) ; le titre est donné aux résultats.
+                b = q["choix"][q["bonne"]]
+                x["reponse"] = {"titre": b["titre"], "artiste": b["artiste"]}
+                x["choix"] = [{"titre": ch["artiste"], "artiste": ""} for ch in q["choix"]]
             if mode == "progressif":
                 x["lettres"] = 0.75                         # texte complet aux 3/4 de l'extrait (fraction de la durée)
         elif mode == "annee":
-            if not q.get("annee"):
+            m = re.match(r"\d{4}", str(q.get("annee") or ""))
+            if not m:
                 continue
-            x = {"type": "annee", "annee": q["annee"], "consigne": CONSIGNES_MODE["annee"]}
+            x = {"type": "annee", "annee": int(m.group(0)), "consigne": CONSIGNES_MODE["annee"]}
         else:
             if not q.get(mode):
                 continue
@@ -1038,16 +1128,18 @@ def questions_du_mode(quiz, dossier, mode):
 FICHIER_PARTIE = bt.BASE / "_partie_en_cours.json"
 EQUIPES = [{"nom": "Rouges", "couleur": "#e5486b"}, {"nom": "Bleus", "couleur": "#3f8cff"},
            {"nom": "Jaunes", "couleur": "#f2b632"}, {"nom": "Verts", "couleur": "#2fbf71"}]
-SERIE_BONUS, SERIE_BONUS_MAX = 100, 500
-JOURNAL_DETAILLE = True                                   # une ligne par question dans journal.txt                  # +100 par bonne réponse de suite (à partir de 2), 500 max
+SERIE_BONUS, SERIE_BONUS_MAX = 100, 500                   # +100 par bonne réponse de suite (à partir de 2), 500 max
+JOURNAL_DETAILLE = True                                   # une ligne par question dans journal.txt
+PRESENCE_MAX = 40          # s sans nouvelles d'un téléphone (écran éteint, réseau coupé) : joueur absent, on ne l'attend plus
 CHAMPS_JOUEUR = ("jeton", "pseudo", "score", "arrivee", "equipe", "serie", "bonnes", "serie_max", "plus_rapide",
-                 "repondues", "rates_consecutifs", "pouvoir_charge", "malus_suivant", "pouvoir_utilise")
+                 "repondues", "rates_consecutifs", "pouvoir_charge", "malus_suivant", "pouvoir_utilise",
+                 "score_depart")
 POUVOIRS = {
     "lettres_lentes": {"nom": "Révélation au ralenti", "icone": "🔤",
                        "description": "Les réponses se dévoilent lettre par lettre.",
                        "gravite": 100, "duree": None},
     "tomate": {"nom": "Tomate à l’écran", "icone": "🍅",
-               "description": "Une grosse éclaboussure masque la majorité des réponses pendant 7 secondes.",
+               "description": "Plusieurs tomates de la même taille masquent temporairement les réponses pendant 7 secondes.",
                "gravite": 80, "duree": 7},
     "brouillard": {"nom": "Brouillard", "icone": "🌫️",
                    "description": "Un brouillard dense masque les propositions pendant 8 secondes.",
@@ -1079,18 +1171,46 @@ def points_annee(ecart):
     return {0: 1000, 1: 750, 2: 500, 3: 300, 4: 200, 5: 120}.get(ecart, 50 if ecart <= 10 else 0)
 
 
+def bornes_annees(questions):
+    """Curseur « Trouver l'année » : de 1940 (ou plus tôt si le blind test remonte plus loin) à cette année."""
+    annees = [q["annee"] for q in questions if q.get("type") == "annee" and isinstance(q.get("annee"), int)]
+    actuelle = time.localtime().tm_year
+    if not annees:
+        return 1940, actuelle
+    return min(1940, min(annees) // 10 * 10), max(actuelle, max(annees))
+
+
+def melanger_questions(questions):
+    """Revanche : autre ordre des questions et autres places pour les bonnes réponses (sinon on les retient)."""
+    random.shuffle(questions)
+    for q in questions:
+        if q.get("choix") and isinstance(q.get("bonne"), int) and 0 <= q["bonne"] < len(q["choix"]):
+            bonne = q["choix"][q["bonne"]]
+            random.shuffle(q["choix"])
+            q["bonne"] = next(i for i, ch in enumerate(q["choix"]) if ch is bonne)
+    return questions
+
+
 def joueur_neuf(jeton, pseudo, arrivee):
-    return {"jeton": jeton, "pseudo": pseudo, "score": 0, "arrivee": arrivee, "dernier": None, "equipe": None,
+    return {"jeton": jeton, "pseudo": pseudo, "score": 0, "score_depart": 0, "arrivee": arrivee, "dernier": None,
+            "equipe": None,
             "serie": 0, "bonnes": 0, "serie_max": 0, "plus_rapide": None, "repondues": 0, "rang_avant": None,
             "rates_consecutifs": 0, "pouvoir_charge": False, "malus_suivant": None, "malus_actif": None,
             "pouvoir_utilise": None}
 
 
 class Partie:
-    def __init__(self, quiz, duree, dossier, ident, code, precedente=None, mode="classique", equipes=0):
+    def __init__(self, quiz, duree, dossier, ident, code, precedente=None, mode="classique", equipes=0,
+                 cumuler=False):
         self.questions = [dict(q) for q in quiz["questions"]]
         self.mode = mode if mode in MODES else "classique"
         self.nb_equipes = equipes if equipes in (2, 3, 4) else 0
+        self.scores_equipes = [0] * self.nb_equipes       # somme, question après question, des gains moyens
+        self.gains_equipes = None
+        self.cumul = False                               # manche suivante : les scores continuent
+        self.cree = time.monotonic()
+        self.vus = {}                                    # jeton -> dernière nouvelle du téléphone (présence)
+        self.annee_min, self.annee_max = bornes_annees(self.questions)
         self.duree = duree
         self.dossier = dossier
         self.id = ident                                  # change à chaque lancement du serveur
@@ -1106,11 +1226,16 @@ class Partie:
                 if precedente.minuteur:
                     precedente.minuteur.cancel()
                 self.version = precedente.version + 1
+                self.cumul = bool(cumuler and precedente.joueurs)
                 for t, j in precedente.joueurs.items():
                     n = joueur_neuf(t, j["pseudo"], j["arrivee"])
+                    if self.cumul:                       # « manche 2 » : on repart des scores de la manche 1
+                        n["score"] = n["score_depart"] = j["score"]
                     if self.nb_equipes and j.get("equipe") is not None and j["equipe"] < self.nb_equipes:
                         n["equipe"] = j["equipe"]
                     self.joueurs[t] = n
+                if self.cumul and precedente.nb_equipes == self.nb_equipes:
+                    self.scores_equipes = list(precedente.scores_equipes)
                 # l'ancienne partie est déclarée « remplacée » par installer_partie, APRÈS la mise en place de
                 # celle-ci : sinon les écrans réveillés liraient encore l'ancienne et rateraient la salle d'attente
         self.manche = secrets.token_hex(4)               # identifie cette partie (une nouvelle question 1 ≠ l'ancienne)
@@ -1141,7 +1266,15 @@ class Partie:
             self.joueurs[j["jeton"]] = n
         self.stats = data.get("stats") or []
         self.idx = data["suite"] - 1
+        self.cumul = bool(data.get("cumul"))
         self._equilibrer()
+        se = data.get("scores_equipes")
+        if isinstance(se, list) and len(se) == self.nb_equipes and all(isinstance(x, (int, float)) for x in se):
+            self.scores_equipes = [round(x) for x in se]
+        else:                                            # sauvegarde d'avant : moyenne des scores des membres
+            for e in range(self.nb_equipes):
+                membres = [j["score"] for j in self.joueurs.values() if j.get("equipe") == e]
+                self.scores_equipes[e] = round(sum(membres) / len(membres)) if membres else 0
 
     # --- utilitaires (à appeler verrou pris) ---
     def _changer(self):
@@ -1163,11 +1296,11 @@ class Partie:
             data = {"dossier": str(self.dossier), "empreinte": self.empreinte, "id": self.id, "code": self.code,
                     "suite": suite, "total": len(self.questions), "date": time.strftime("%d/%m/%Y %H:%M"),
                     "mode": self.mode, "equipes": self.nb_equipes, "questions": self.questions,
-                    "stats": self.stats[:suite],
+                    "stats": self.stats[:suite], "scores_equipes": self.scores_equipes, "cumul": self.cumul,
                     "joueurs": [{k: j.get(k) for k in CHAMPS_JOUEUR} for j in self.joueurs.values()]}
             tmp = FICHIER_PARTIE.with_suffix(".tmp")
             tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-            os.replace(tmp, FICHIER_PARTIE)
+            bt.remplacer_fichier(tmp, FICHIER_PARTIE)
         except OSError:
             pass                                         # la partie continue, même sans sauvegarde
 
@@ -1189,18 +1322,45 @@ class Partie:
         res = []
         for e in range(self.nb_equipes):
             membres = [j for j in self.joueurs.values() if j.get("equipe") == e]
-            # score d'équipe : la moyenne de ses joueurs (juste même si les équipes n'ont pas la même taille)
-            res.append(dict(EQUIPES[e], indice=e, membres=len(membres),
-                            score=round(sum(j["score"] for j in membres) / len(membres)) if membres else 0,
-                            gain=round(sum((self.resultats or {}).get("gains", {}).get(j["jeton"], 0) for j in membres)
-                                       / len(membres)) if membres and self.phase == "resultats" else None))
+            # score d'équipe : à chaque question, la moyenne des points de ses joueurs présents (juste même si les
+            # équipes n'ont pas la même taille, et sans chute quand quelqu'un arrive en cours de partie ou s'en va)
+            res.append(dict(EQUIPES[e], indice=e, membres=len(membres), score=self.scores_equipes[e],
+                            gain=self.gains_equipes[e] if self.gains_equipes and self.phase == "resultats" else None))
         return sorted(res, key=lambda x: -x["score"])
+
+    def _presents(self):
+        """Joueurs dont le téléphone a donné des nouvelles récemment (ou qui ont déjà répondu)."""
+        maintenant = time.monotonic()
+        return {t for t in self.joueurs
+                if t in self.votes or maintenant - self.vus.get(t, self.cree) < PRESENCE_MAX}
+
+    def _tous_ont_repondu(self):
+        return bool(self.votes) and all(t in self.votes for t in self._presents())
+
+    def signaler(self, jeton):
+        """Le téléphone de ce joueur est là (il demande l'état de la partie)."""
+        if jeton and jeton in self.joueurs:
+            self.vus[jeton] = time.monotonic()
+
+    def verifier_presence(self):
+        """Appelé toutes les 2 s : si les seuls qui n'ont pas répondu sont partis, on n'attend pas la fin du chrono."""
+        with self.verrou:
+            if self.phase == "question" and self.pause_depuis is None and self._tous_ont_repondu():
+                self._reveler()
+
+    def son(self, jeton):
+        """Extrait de la question en cours, pour un joueur qui joue à distance (pendant la question et les résultats)."""
+        with self.verrou:
+            if jeton in self.joueurs and self.phase in ("question", "resultats") and self.idx >= 0:
+                return Path(self.dossier) / self.questions[self.idx]["audio"]
+        return None
 
     # --- actions des joueurs ---
     def rejoindre(self, pseudo, jeton=None, code=None, appareil=""):
         """Renvoie (joueur, None) ou (None, message d'erreur)."""
         with self.verrou:
             if jeton in self.joueurs:
+                self.signaler(jeton)
                 return self.joueurs[jeton], None
             maintenant = time.monotonic()
             recents = [t for t in self.echecs.get(appareil, []) if maintenant - t < 60]
@@ -1219,6 +1379,7 @@ class Partie:
                 n += 1
             jeton = secrets.token_urlsafe(12)
             self.joueurs[jeton] = joueur_neuf(jeton, pseudo, time.time())
+            self.vus[jeton] = maintenant
             self._equilibrer()
             self._changer()
             return self.joueurs[jeton], None
@@ -1262,13 +1423,14 @@ class Partie:
             q = self.questions[self.idx]
             ecoule = time.monotonic() - self.debut
             if q.get("type") == "annee":
-                if not 1900 <= choix <= 2100:
+                if not min(1900, self.annee_min) <= choix <= max(2100, self.annee_max):
                     return False
             else:
                 if not 0 <= choix < len(q["choix"]):
                     return False
             self.votes[jeton] = (choix, ecoule)
-            if len(self.votes) >= len(self.joueurs):    # tout le monde a répondu
+            self.signaler(jeton)
+            if self._tous_ont_repondu():                 # tout le monde (encore là) a répondu
                 self._reveler()
             else:
                 self._changer()
@@ -1294,11 +1456,17 @@ class Partie:
         return True
 
     def retirer(self, jeton):
-        """Salle d'attente : retire un joueur (parti, ou inscrit deux fois). Son téléphone revient à l'inscription."""
+        """Retire un joueur (parti, ou inscrit deux fois), à tout moment de la partie : on ne l'attend plus pour
+        révéler la réponse. Son téléphone revient à l'inscription."""
         with self.verrou:
-            if self.phase != "attente" or self.joueurs.pop(jeton, None) is None:
+            if self.phase in ("fin", "remplacee") or not isinstance(jeton, str) or self.joueurs.pop(jeton, None) is None:
                 return False
-            self._changer()
+            self.votes.pop(jeton, None)
+            self.vus.pop(jeton, None)
+            if self.phase == "question" and self.pause_depuis is None and self._tous_ont_repondu():
+                self._reveler()
+            else:
+                self._changer()
             return True
 
     def lancer_question(self, idx):
@@ -1307,7 +1475,7 @@ class Partie:
                   flush=True)
         with self.verrou:
             self.idx, self.phase = idx, "question"
-            self.votes, self.resultats = {}, None
+            self.votes, self.resultats, self.gains_equipes = {}, None, None
             for joueur in self.joueurs.values():
                 joueur["malus_actif"] = joueur.get("malus_suivant")
                 joueur["pouvoir_utilise"] = None
@@ -1408,8 +1576,16 @@ class Partie:
             self.joueurs[rapide["jeton"]]["dernier"]["plus_rapide"] = True
             rapide = {k: v for k, v in rapide.items() if k != "jeton"}     # le jeton reste secret
         proches.sort()
-        bonne = (str(q["annee"]) if annee else
-                 " — ".join(x for x in (q["choix"][q["bonne"]]["titre"], q["choix"][q["bonne"]]["artiste"]) if x))
+        if self.nb_equipes:                              # chaque équipe gagne la moyenne de ses joueurs présents
+            presents = self._presents()
+            self.gains_equipes = []
+            for e in range(self.nb_equipes):
+                actifs = [t for t, j in self.joueurs.items() if j.get("equipe") == e and t in presents]
+                g = round(sum(gains[t] for t in actifs) / len(actifs)) if actifs else 0
+                self.scores_equipes[e] += g
+                self.gains_equipes.append(g)
+        rep = q.get("reponse") or (q["choix"][q["bonne"]] if not annee else {})
+        bonne = (str(q["annee"]) if annee else " — ".join(x for x in (rep.get("titre"), rep.get("artiste")) if x))
         self.stats[self.idx:] = [{"numero": self.idx + 1, "reponse": bonne, "chanson": q.get("chanson"),
                                   "taux": round(nb_bons / len(self.joueurs), 2) if self.joueurs else 0,
                                   "rapide": rapide, "scores": {t: j["score"] for t, j in self.joueurs.items()}}]
@@ -1461,6 +1637,8 @@ class Partie:
                  "numero": self.idx + 1,
                  "total": len(self.questions), "duree": self.duree, "mode": self.mode,
                  "nom_mode": MODES[self.mode][0], "nb_joueurs": len(self.joueurs), "nb_votes": len(self.votes),
+                 "nb_presents": len(self._presents()), "cumul": self.cumul,
+                 "annee_min": self.annee_min, "annee_max": self.annee_max,
                  "classement": [{"pseudo": j["pseudo"], "score": j["score"], "gain": gains.get(j["jeton"]),
                                  "equipe": j.get("equipe"), "serie": j["serie"],
                                  # places gagnées (+) ou perdues (-) à cette question
@@ -1488,6 +1666,7 @@ class Partie:
             if self.phase == "resultats":
                 q = self.questions[self.idx]
                 e["bonne"] = q.get("bonne")
+                e["reponse"] = q.get("reponse")              # « Qui chante ? » : le titre, caché pendant la question
                 e["annee"] = q.get("annee")
                 e["info"] = q.get("info")
                 e["chanson"] = q.get("chanson")
@@ -1502,6 +1681,8 @@ class Partie:
                 e["moi"] = {"pseudo": j["pseudo"], "score": j["score"],
                             "rang": classement.index(j) + 1,
                             "a_vote": jeton in self.votes,
+                            # sa réponse, pour la lui rappeler en attendant les autres
+                            "vote": self.votes[jeton][0] if jeton in self.votes and self.phase == "question" else None,
                             "equipe": j.get("equipe"), "serie": j["serie"],
                             "animateur": jeton == self.animateur(),
                             "dernier": j["dernier"] if self.phase in ("resultats", "fin") else None,
@@ -1533,7 +1714,7 @@ class Partie:
                         and all(isinstance(x, dict) and isinstance(x.get("scores"), dict) for x in self.stats)
                     )
                     e["moi"]["evolution"] = (
-                        [{"numero": 0, "score": 0}] + [
+                        [{"numero": 0, "score": j.get("score_depart") or 0}] + [
                             {"numero": x["numero"], "score": x["scores"].get(jeton, 0)} for x in self.stats
                         ] if historique_complet else []
                     )
@@ -1660,14 +1841,9 @@ def infos_lot(d):
     reponses = lire_texte(d / "reponses.txt")
     source = next((l[len("Source : "):] for l in reponses.splitlines() if l.startswith("Source : ")), "")
     date = re.search(r"Blind test du (\S+ \S+)", reponses)
-    m = re.match(r"(?:thème|playlist Spotify|playlist|liste) « (.+?) »", source)
+    m = re.match(r"(?:thème|playlist(?: \w+)*|liste|dossier audio|favoris(?: \w+)*) « (.+?) »", source)
     nom = meta.get("nom") or (m.group(1) if m else (source.split(" (")[0] or d.name))
-    quiz_pret = False
-    try:
-        quiz = json.loads((d / "quiz.json").read_text(encoding="utf-8"))
-        quiz_pret = quiz.get("version") == VERSION_QUIZ and quiz.get("empreinte") == [empreinte_piste(c) for c in lot]
-    except (OSError, ValueError):
-        pass
+    quiz_pret = bool(lire_quiz_pret(d, lot=lot))
     a_verifier = lire_texte(d / "propositions_a_verifier.txt")
     video = next(d.glob("*.mp4"), None)
     categorie = "archive" if d.parent.name == "archives" else ("essai" if d.name.startswith("essai_") else "actuel")
@@ -1705,7 +1881,18 @@ FICHIERS_LISIBLES = ("reponses.txt", "problemes.txt", "propositions_a_verifier.t
 
 
 def corbeille(chemin):
-    """Envoie un dossier à la corbeille de Windows (récupérable), au lieu de l'effacer."""
+    """Envoie un dossier à la corbeille (récupérable), au lieu de l'effacer."""
+    if os.name != "nt":                                  # Mac : la Corbeille du Finder est ~/.Trash
+        poubelle = Path.home() / ".Trash"
+        cible, n = poubelle / Path(chemin).name, 2
+        while cible.exists():
+            cible, n = poubelle / f"{Path(chemin).name} {n}", n + 1
+        try:
+            poubelle.mkdir(exist_ok=True)
+            shutil.move(str(chemin), str(cible))
+        except OSError:
+            raise bt.Erreur(f"Impossible de mettre {Path(chemin).name} à la corbeille (fichier ouvert ailleurs ?).")
+        return
     import ctypes
     from ctypes import wintypes
 
@@ -1717,7 +1904,20 @@ def corbeille(chemin):
     op = SHFILEOPSTRUCTW(None, 3, str(Path(chemin).resolve()) + "\0", None, 0x40 | 0x10 | 0x04 | 0x400, False, None, None)
     if ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op)) or op.fAnyOperationsAborted:
         raise bt.Erreur(f"Impossible de mettre {Path(chemin).name} à la corbeille (fichier ouvert ailleurs ?).")
+
+
+def ouvrir_dossier(chemin):
+    """Le dossier d'un blind test dans l'Explorateur (Windows) ou le Finder (Mac)."""
+    if os.name == "nt":
+        os.startfile(chemin)
+    else:
+        subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(chemin)])
+
+
 SANS_PARTIE = -2                                         # « version » renvoyée tant qu'aucune partie n'est lancée
+LIBELLES_SOURCE = {"theme": "thème", "playlist": "playlist Deezer", "deezer_playlist": "playlist Deezer (compte)",
+                   "spotify": "playlist Spotify", "youtube": "playlist YouTube", "deezer_favoris": "favoris Deezer",
+                   "lignes": "liste de titres", "audio_dir": "fichiers audio locaux"}
 
 
 # ---------- Application : serveur web, partie en cours, accès Internet ----------
@@ -1753,7 +1953,7 @@ class Application:
     def url_atelier(self):
         return f"http://localhost:{self.port}/atelier?cle={self.cle_atelier}"
 
-    def installer_partie(self, quiz, duree, dossier, reprise=None, mode="classique", equipes=0):
+    def installer_partie(self, quiz, duree, dossier, reprise=None, mode="classique", equipes=0, cumuler=False):
         if reprise and (reprise.get("mode") == "progressif"):
             for q in reprise["questions"]:              # partie sauvegardée avant le mode « lettre par lettre »
                 q.setdefault("lettres", 0.75)
@@ -1765,7 +1965,7 @@ class Application:
                             mode=reprise.get("mode", "classique"), equipes=reprise.get("equipes", 0))
             partie.reprendre(reprise)
         else:
-            partie = Partie(quiz, duree, dossier, self.id, self.code, self.partie, mode, equipes)
+            partie = Partie(quiz, duree, dossier, self.id, self.code, self.partie, mode, equipes, cumuler)
         ancienne, self.partie = self.partie, partie
         if ancienne:                                     # réveille ceux qui attendaient l'ancienne partie
             with ancienne.verrou:
@@ -1823,6 +2023,16 @@ class Application:
                 # remet à zéro le compte à rebours de mise en veille (et d'extinction de l'écran) de Windows
                 import ctypes
                 ctypes.windll.kernel32.SetThreadExecutionState(0x00000001 | 0x00000002)
+            elif sys.platform == "darwin" and tours % 15 == 0 and self.occupe():
+                # le Mac ne se met pas en veille et garde l'écran allumé pendant 40 s (renouvelé toutes les 30 s)
+                try:
+                    subprocess.Popen(["caffeinate", "-d", "-i", "-t", "40"], stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL)
+                except OSError:
+                    pass
+            p = self.partie
+            if p:
+                p.verifier_presence()                    # les seuls qui n'ont pas répondu sont partis ?
             if self.tunnel and self.tunnel.poll() is not None:
                 self.tunnel = None
                 if self.url_joueur != self.url_locale:
@@ -1851,15 +2061,19 @@ class Application:
             raise bt.Erreur(f"Une partie est en cours avec ce blind test : terminez-la avant de {quoi}.")
 
     def rafraichir_partie(self, d):
-        """Salle d'attente sur ce lot : la partie reprend les questions corrigées."""
+        """Salle d'attente sur ce lot : la partie reprend les questions corrigées, préparées pour SON mode (année,
+        pays, « Qui chante ? » sans le titre...), pas les questions brutes du quiz."""
         p = self.partie
         if p and Path(p.dossier) == Path(d) and p.phase == "attente" and p.idx < 0:
             try:
-                quiz = json.loads((Path(d) / "quiz.json").read_text(encoding="utf-8"))
-            except (OSError, ValueError):
+                questions = self.preparer_partie(Path(d), p.mode)["questions"]
+            except (bt.Erreur, OSError, ValueError, KeyError) as e:
+                afficher(f"La partie en attente garde ses anciennes questions : {e}")
                 return
             with p.verrou:
-                p.questions = quiz["questions"]
+                doubles = {q["audio"] for q in p.questions if q.get("double")}
+                p.questions = [dict(q, double=True) if q["audio"] in doubles else dict(q) for q in questions]
+                p.annee_min, p.annee_max = bornes_annees(p.questions)
                 p._changer()
 
     def lancer_tache(self, nom, fonction):
@@ -1879,18 +2093,17 @@ class Application:
             raise bt.Erreur(f"La durée doit être comprise entre {bt.DUREE_MIN} et {bt.DUREE_MAX} secondes.")
         if not 1 <= nombre <= 200:
             raise bt.Erreur("Le nombre d'extraits doit être compris entre 1 et 200.")
-        if not 0 <= debut <= bt.debut_maxi(duree):
-            raise bt.Erreur(f"Le décalage de départ doit être compris entre 0 et {bt.debut_maxi(duree)} s.")
         type_, valeur = bt.detecter_source(r.get("source"))
+        maxi = bt.DEBUT_MAX_LOCAL if type_ == "audio_dir" else bt.debut_maxi(duree)
+        if not 0 <= debut <= maxi:
+            raise bt.Erreur(f"Le décalage de départ doit être compris entre 0 et {maxi} s.")
         oeuvre = {"oui": True, "non": False}.get(r.get("oeuvre"))
         nom = (str(r.get("nom") or "").strip() or "blindtest")[:80]
         args = bt.reglages(duree=duree, nombre=nombre, debut=debut, video=False, nom=nom,
                            oeuvre=oeuvre, melanger=bool(r.get("melanger")), essai=bool(r.get("essai")),
                            exclure_playlists=[str(x) for x in r.get("exclure_playlists") or []])
         setattr(args, type_, valeur)
-        libelle = {"theme": "thème", "playlist": "playlist Deezer", "spotify": "playlist Spotify",
-                   "lignes": "liste de titres", "audio_dir": "fichiers audio locaux"}[type_]
-        return args, duree, nombre, libelle
+        return args, duree, nombre, LIBELLES_SOURCE[type_]
 
     def apercu(self, r):
         args, duree, nombre, libelle = self.reglages_depuis(r)
@@ -1928,8 +2141,6 @@ class Application:
             raise bt.Erreur(f"La durée doit être comprise entre {bt.DUREE_MIN} et {bt.DUREE_MAX} secondes.")
         if not 1 <= nombre <= 200:
             raise bt.Erreur("Le nombre d'extraits doit être compris entre 1 et 200.")
-        if not 0 <= debut <= bt.debut_maxi(duree):
-            raise bt.Erreur(f"Le décalage de départ doit être compris entre 0 et {bt.debut_maxi(duree)} s.")
         ap = self.apercus.get(str(r.get("apercu") or "")) if r.get("apercu") else None
         if r.get("apercu") and not ap:
             raise bt.Erreur("Cet aperçu n'existe plus : refaites-le.")
@@ -1937,6 +2148,10 @@ class Application:
             duree, nombre = ap["res"]["duree"], ap["res"]["nombre"]
             r = dict(r, source=None)
         type_, valeur = bt.detecter_source(r.get("source")) if not ap else (None, None)
+        local = type_ == "audio_dir" or bool(ap and getattr(ap["args"], "audio_dir", None))
+        maxi = bt.DEBUT_MAX_LOCAL if local else bt.debut_maxi(duree)
+        if not ap and not 0 <= debut <= maxi:
+            raise bt.Erreur(f"Le décalage de départ doit être compris entre 0 et {maxi} s.")
         cible = bt.BASE / f"{'essai' if r.get('essai') else 'extraits'}_{duree}s"
         p = self.partie
         if p and p.phase not in ("fin", "remplacee") and Path(p.dossier) == cible:
@@ -1961,10 +2176,10 @@ class Application:
         else:
             args = bt.reglages(duree=duree, nombre=nombre, debut=debut, video=False, nom=nom,
                                oeuvre=oeuvre, melanger=bool(r.get("melanger")), essai=bool(r.get("essai")))
-            setattr(args, {"theme": "theme", "playlist": "playlist", "spotify": "spotify",
-                           "lignes": "lignes", "audio_dir": "audio_dir"}[type_], valeur)
-            libelle = {"theme": "thème", "playlist": "playlist Deezer", "spotify": "playlist Spotify",
-                       "lignes": "liste de titres", "audio_dir": "fichiers audio locaux"}[type_]
+            if type_ not in LIBELLES_SOURCE:
+                raise bt.Erreur("Source non reconnue.")
+            setattr(args, type_, valeur)
+            libelle = LIBELLES_SOURCE[type_]
 
         def tache():
             res = bt.lancer(args)
@@ -2002,9 +2217,16 @@ class Application:
                 if m and not (f == "problemes.txt" and int(m.group(1)) in corrigees):
                     alertes.setdefault(int(m.group(1)), []).append(ligne.split(" : ", 1)[-1] if f.startswith("prop")
                                                                    else ligne)
+        quiz = lire_quiz_pret(d, lot=lot) or {}
+        qs = quiz.get("questions") or []
         questions = []
         for n, c in enumerate(lot, 1):
-            questions.append(dict(self.champs_affiches(c), n=n, texte=bt.texte_reponse(c), alertes=alertes.get(n, [])))
+            q = qs[n - 1] if len(qs) == len(lot) else {}
+            # les 4 propositions du quizz (mode classique), pour les relire et en demander d'autres
+            props = [{"texte": " — ".join(x for x in (ch.get("titre"), ch.get("artiste")) if x), "bonne": i == q.get("bonne")}
+                     for i, ch in enumerate(q.get("choix") or [])]
+            questions.append(dict(self.champs_affiches(c), n=n, texte=bt.texte_reponse(c), alertes=alertes.get(n, []),
+                                  propositions=props, consigne=q.get("consigne")))
         return dict(infos_lot(d), questions=questions, mode_oeuvre=any(c.get("oeuvre") for c in lot),
                     en_jeu=bool(self.partie and self.partie.phase not in ("fin", "remplacee")
                                 and not (self.partie.phase == "attente" and self.partie.idx < 0)
@@ -2026,6 +2248,7 @@ class Application:
         ecrire_meta(d, video_perimee=bool(next(d.glob("*.mp4"), None)) or meta.get("video_perimee"),
                     quiz_a_actualiser=attente if (d / "quiz.json").exists() else None,
                     corrigees=sorted(set(meta.get("corrigees") or []) | set(numeros)))
+        fichier_quiz(d, True).unlink(missing_ok=True)    # mode difficile : refait au prochain lancement
         self.fabrication_changee()
 
     def actualiser_quiz_lot(self, d):
@@ -2080,6 +2303,27 @@ class Application:
             if (d / "quiz.json").exists() and not self.fabrication.occupee():
                 self.lancer_tache(f"Mise à jour du quizz ({len(changes)} question(s))", lambda: self.actualiser_quiz_lot(d))
         return {"modifiees": changes}
+
+    def nouvelles_propositions(self, r):
+        """Éditeur : d'autres fausses propositions pour une question (même forme), le reste du quizz ne bouge pas."""
+        d = trouver_lot(str(r.get("lot") or ""))
+        self.verifier_libre(d, attente_ok=True)
+        try:
+            n = int(r.get("n") or 0)
+        except (TypeError, ValueError):
+            n = 0
+        lot = json.loads((d / "lot.json").read_text(encoding="utf-8"))
+        if not 1 <= n <= len(lot):
+            raise bt.Erreur("Question introuvable.")
+
+        def tache():
+            actualiser_quiz(d, [n])
+            fichier_quiz(d, True).unlink(missing_ok=True)
+            self.rafraichir_partie(d)
+            self.fabrication_changee()
+            return {"lot": chemin_relatif(d), "question": n}
+
+        return self.lancer_tache(f"Nouvelles propositions pour la question {n:02d}", tache)
 
     def remplacer(self, r):
         d = trouver_lot(str(r.get("lot") or ""))
@@ -2140,7 +2384,7 @@ class Application:
     @staticmethod
     def preparer_partie(dossier, mode, nouveaux=False):
         """Quiz prêt + données du mode (pochettes, années, pays, langues) -> questions de la partie."""
-        quiz = preparer_quiz(dossier, nouveaux)
+        quiz = preparer_quiz(dossier, nouveaux, difficile=(mode == "difficile"))
         enrichir_quiz(dossier, quiz, {"pochette"} | ({mode} if mode in ("annee", "langue", "pays") else set()))
         questions = questions_du_mode(quiz, dossier, mode)
         ecartees = len(quiz["questions"]) - len(questions)
@@ -2166,6 +2410,7 @@ class Application:
         def relancer():
             try:
                 quiz = self.preparer_partie(p.dossier, p.mode)
+                melanger_questions(quiz["questions"])
                 self.installer_partie(quiz, p.duree, p.dossier, mode=p.mode, equipes=p.nb_equipes)
             except bt.Erreur as e:
                 afficher(f"Impossible de rejouer : {e}")
@@ -2186,6 +2431,7 @@ class Application:
         except (TypeError, ValueError):
             equipes = 0
         equipes = equipes if equipes in (2, 3, 4) else 0
+        cumuler = bool(r.get("cumuler")) and not reprise
 
         def tache():
             afficher(f"Lot : {dossier.name}")
@@ -2196,7 +2442,7 @@ class Application:
                 self.ouvrir_internet()
             else:
                 self.wifi_seulement()
-            self.installer_partie(quiz, duree_lot(dossier), dossier, reprise, mode, equipes)
+            self.installer_partie(quiz, duree_lot(dossier), dossier, reprise, mode, equipes, cumuler)
             if reprise:
                 afficher(f"\nPartie reprise : {len(reprise['joueurs'])} joueurs, scores conservés. Elle repart "
                          f"à la question {reprise['suite'] + 1} / {len(quiz['questions'])}.")
@@ -2213,9 +2459,9 @@ class Application:
         immediat = (not nouveaux and infos_lot(dossier)["quiz"]
                     and (not internet or (self.internet_actif() and self._url_tunnel)))
         if immediat and not reprise:
-            quiz_fichier = json.loads((dossier / "quiz.json").read_text(encoding="utf-8"))
+            quiz_fichier = lire_quiz_pret(dossier, mode == "difficile")
             cles = {"pochette"} | ({mode} if mode in ("annee", "langue", "pays") else set())
-            immediat = all(k in q for q in quiz_fichier["questions"] for k in cles)
+            immediat = bool(quiz_fichier) and all(k in q for q in quiz_fichier["questions"] for k in cles)
         if not immediat:
             raise bt.Erreur("Une fabrication est en cours : ce blind test demande une préparation (quizz, pochettes, "
                             "données du mode ou accès Internet). Attendez la fin de la fabrication, ou annulez-la.")
@@ -2224,7 +2470,7 @@ class Application:
             self.ouvrir_internet()
         else:
             self.wifi_seulement()
-        self.installer_partie(quiz, duree_lot(dossier), dossier, reprise, mode, equipes)
+        self.installer_partie(quiz, duree_lot(dossier), dossier, reprise, mode, equipes, cumuler)
         return {"tache": False, "url_ecran": self.url_ecran}
 
     def oublier_reprise(self):
@@ -2254,7 +2500,7 @@ class Application:
         with p.verrou:
             return {"lot": chemin_relatif(p.dossier), "phase": p.phase, "numero": p.idx + 1,
                     "total": len(p.questions), "joueurs": len(p.joueurs), "mode": MODES[p.mode][0],
-                    "equipes": p.nb_equipes}
+                    "equipes": p.nb_equipes, "cumul": p.cumul}
 
     def etat_atelier(self):
         return {"version": self.fabrication.version, "tache": self.fabrication.etat(), "lots": lister_lots(),
@@ -2262,9 +2508,11 @@ class Application:
                 "url_joueur": self.url_joueur, "url_ecran": self.url_ecran, "code": self.code, "alerte": self.alerte,
                 "reprise": self.resume_reprise(),
                 "spotify": bt.spotify_etat(),
+                "deezer": bt.deezer_etat(),
                 "formats": [{"duree": f["duree"], "nombre": f["nombre"]} for f in bt.FORMATS.values()],
                 "duree_min": bt.DUREE_MIN, "duree_max": bt.DUREE_MAX, "preview": bt.DUREE_PREVIEW,
                 "duree_reponse": bt.DUREE_REPONSE, "adresse_fixe": adresse_tailscale(),
+                "debut_max_local": bt.DEBUT_MAX_LOCAL, "leurres_locaux": bt.LEURRES_LOCAUX_MIN,
                 "modes": [{"id": k, "nom": v[0], "aide": v[1]} for k, v in MODES.items()],
                 "cloudflared": bool(adresse_tailscale() or trouver_cloudflared())}
 
@@ -2361,6 +2609,9 @@ def fabriquer_gestionnaire(app):
                 if not nom.endswith(".mp3") or "/" in nom or "\\" in nom:
                     return self._json({"erreur": "introuvable"}, 404)
                 return self._fichier(app.partie.dossier / nom, "audio/mpeg")
+            if u.path == "/son" and app.partie:              # joueurs à distance : le son sur leur téléphone
+                fichier = app.partie.son(q.get("jeton", [None])[0])
+                return self._fichier(fichier, "audio/mpeg") if fichier else self._json({"erreur": "introuvable"}, 404)
             if u.path == "/etat":
                 # « attente longue » : on ne répond que lorsque la partie change (ou au bout de 25 s).
                 # Contrairement à un flux continu, ça traverse sans souci le tunnel Cloudflare.
@@ -2369,7 +2620,10 @@ def fabriquer_gestionnaire(app):
                 except ValueError:
                     version = -1
                 hote = self._est_hote(q)
+                jeton = q.get("jeton", [None])[0]
                 partie = app.partie
+                if partie is not None:
+                    partie.signaler(jeton)                    # ce téléphone est là (présence)
                 if partie is None:
                     if version == SANS_PARTIE:                # déjà prévenu : on attend qu'une partie soit lancée
                         with app.changement:
@@ -2380,7 +2634,8 @@ def fabriquer_gestionnaire(app):
                     partie = app.partie                       # remplacée pendant l'attente ?
                 if partie is None:
                     return self._json({"partie": app.id, "version": SANS_PARTIE, "phase": "aucune", "moi": None})
-                e = partie.etat(q.get("jeton", [None])[0], hote)
+                partie.signaler(jeton)
+                e = partie.etat(jeton, hote)
                 if hote:
                     e["url_joueur"] = app.url_joueur
                 return self._json(e)
@@ -2459,6 +2714,7 @@ def fabriquer_gestionnaire(app):
                 try:
                     actions = {"/atelier/apercu": app.apercu, "/atelier/lot/modifier": app.modifier_lot,
                                "/atelier/lot/remplacer": app.remplacer,
+                               "/atelier/lot/propositions": app.nouvelles_propositions,
                                "/atelier/lot/garder": app.garder_essai, "/atelier/lot/renommer": app.renommer,
                                "/atelier/lot/supprimer": app.supprimer}
                     if u.path in actions:
@@ -2470,7 +2726,16 @@ def fabriquer_gestionnaire(app):
                     if u.path == "/atelier/spotify/deconnexion":
                         return self._json(dict(bt.spotify_deconnecter(), ok=True))
                     if u.path == "/atelier/spotify/playlists":
-                        return self._json({"playlists": bt.spotify_lister_playlists()}, ok=True)
+                        return self._json({"playlists": bt.spotify_lister_playlists(), "ok": True})
+                    if u.path == "/atelier/deezer/configurer":
+                        return self._json(dict(bt.deezer_configurer(
+                            corps.get("app_id"), corps.get("secret")), ok=True))
+                    if u.path == "/atelier/deezer/connexion":
+                        return self._json(dict(bt.deezer_demarrer_connexion(), ok=True))
+                    if u.path == "/atelier/deezer/deconnexion":
+                        return self._json(dict(bt.deezer_deconnecter(), ok=True))
+                    if u.path == "/atelier/deezer/sources":
+                        return self._json(dict(bt.deezer_lister_sources(), ok=True))
                     if u.path == "/atelier/connexion":
                         try:
                             bt.api("/search?q=Daft%20Punk&limit=1")
@@ -2486,7 +2751,7 @@ def fabriquer_gestionnaire(app):
                     elif u.path == "/atelier/annuler":
                         app.fabrication.annuler()
                     elif u.path == "/atelier/ouvrir":       # le dossier du lot dans l'Explorateur Windows
-                        os.startfile(trouver_lot(str(corps.get("lot") or "")))
+                        ouvrir_dossier(trouver_lot(str(corps.get("lot") or "")))
                     elif u.path == "/atelier/quitter":
                         self._json({"ok": True})
                         threading.Timer(0.5, app.arret.set).start()
@@ -2549,29 +2814,22 @@ def fabriquer_gestionnaire(app):
 
 
 def trouver_cloudflared():
-    bundled = bt.RESOURCE_BASE / "cloudflared.exe"
-    if bundled.is_file():
-        return str(bundled)
-    chemin = shutil.which("cloudflared")
-    if chemin:
-        return chemin
-    candidats = [Path(os.environ.get("ProgramFiles(x86)", "")) / "cloudflared" / "cloudflared.exe",
-                 Path(os.environ.get("ProgramFiles", "")) / "cloudflared" / "cloudflared.exe",
-                 bt.BASE / "cloudflared.exe"]
-    candidats += list((Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WinGet" / "Packages")
-                      .glob("Cloudflare.cloudflared*/**/cloudflared*.exe"))
-    return next((str(c) for c in candidats if c.is_file()), None)
+    candidats = []
+    if os.name == "nt":
+        candidats = [Path(os.environ.get("ProgramFiles(x86)", "")) / "cloudflared" / "cloudflared.exe",
+                     Path(os.environ.get("ProgramFiles", "")) / "cloudflared" / "cloudflared.exe"]
+        candidats += list((Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WinGet" / "Packages")
+                          .glob("Cloudflare.cloudflared*/**/cloudflared*.exe"))
+    return bt.chercher_programme("cloudflared", candidats)
 
 
 # ---------- Adresse publique fixe (Tailscale Funnel) ----------
 # Gratuit, même adresse à chaque soirée (https://<pc>.<réseau>.ts.net) : le QR code ne change plus.
 
 def trouver_tailscale():
-    chemin = shutil.which("tailscale")
-    if chemin:
-        return chemin
-    exe = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Tailscale" / "tailscale.exe"
-    return str(exe) if exe.is_file() else None
+    autres = ([Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Tailscale" / "tailscale.exe"]
+              if os.name == "nt" else [Path("/Applications/Tailscale.app/Contents/MacOS/Tailscale")])
+    return bt.chercher_programme("tailscale", autres)
 
 
 def tailscale(*args, delai=30):
@@ -2637,15 +2895,24 @@ def lancer_tunnel(port):
     Renvoie (processus, adresse). Le processus doit rester en vie pendant toute la partie."""
     exe = trouver_cloudflared()
     if not exe:
-        raise bt.Erreur("cloudflared est introuvable. Installez-le avec : winget install Cloudflare.cloudflared")
+        raise bt.Erreur("cloudflared est introuvable. Installez-le avec : "
+                        + ("winget install Cloudflare.cloudflared" if os.name == "nt" else "brew install cloudflared"))
     afficher("Ouverture de l'accès Internet (tunnel Cloudflare)...")
     # fenêtre fermée d'un coup la fois précédente : le tunnel a pu rester ouvert, on le ferme
     fichier_pid = bt.BASE / "_tunnel.pid"
     if fichier_pid.exists():
         ancien = fichier_pid.read_text().strip()
         if ancien.isdigit():
-            subprocess.run(["taskkill", "/PID", ancien, "/F", "/FI", "IMAGENAME eq cloudflared*"],
-                           capture_output=True)
+            try:
+                if os.name == "nt":
+                    subprocess.run(["taskkill", "/PID", ancien, "/F", "/FI", "IMAGENAME eq cloudflared*"],
+                                   capture_output=True)
+                else:                                    # Mac : seulement si ce numéro est bien un cloudflared
+                    r = subprocess.run(["ps", "-p", ancien, "-o", "comm="], capture_output=True, text=True)
+                    if "cloudflared" in r.stdout:
+                        os.kill(int(ancien), signal.SIGTERM)
+            except OSError:
+                pass
     proc = subprocess.Popen([exe, "tunnel", "--no-autoupdate", "--url", f"http://localhost:{port}"],
                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
                             encoding="utf-8", errors="replace",

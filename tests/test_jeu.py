@@ -14,6 +14,38 @@ import jeu
 
 
 class JeuTests(unittest.TestCase):
+    def test_sources_youtube_deezer_et_favoris(self):
+        kind, value = bt.detecter_source("https://www.youtube.com/playlist?list=PL123")
+        self.assertEqual(kind, "youtube")
+        self.assertIn("youtube.com", value)
+        with self.assertRaises(bt.Erreur):
+            bt.detecter_source("https://evil.example/?next=youtube.com")
+        kind, value = bt.detecter_source("deezer:aimes")
+        self.assertEqual((kind, value), ("deezer_favoris", "deezer:aimes"))
+        kind, value = bt.detecter_source("deezer:867825522")       # playlist du compte : lue avec le jeton
+        self.assertEqual((kind, value), ("deezer_playlist", "867825522"))
+        # un thème qui contient le mot « youtube » reste un thème
+        self.assertEqual(bt.detecter_source("musique youtube années 2010")[0], "theme")
+        self.assertEqual(bt.detecter_source("youtu.be/abc")[0], "youtube")
+
+    def test_mode_difficile_est_disponible_et_produit_des_leurres_proches(self):
+        self.assertIn("difficile", jeu.MODES)
+        self.assertNotIn("meme_titre", jeu.FORMES_DIFFICILES)          # le titre n'est jamais donné
+        essayees = []
+
+        def fabriques(*args, **kwargs):
+            return {f: (lambda f=f: essayees.append(f)) for f in jeu.FORMES}
+
+        c = {"id": 1, "artiste": "A", "titre": "T"}
+        with patch.object(jeu, "choix_artistes", side_effect=fabriques):
+            jeu.proposer(c, [c], None, set(), "grille", 0, difficile=True)
+        self.assertEqual(essayees[0], "grille")
+        self.assertEqual(essayees[-1], "meme_titre")                   # seulement en dernier recours
+        # propositions à part : le mode difficile n'écrase pas celles du mode classique
+        with tempfile.TemporaryDirectory() as temporaire:
+            self.assertEqual(jeu.fichier_quiz(Path(temporaire)).name, "quiz.json")
+            self.assertEqual(jeu.fichier_quiz(Path(temporaire), True).name, "quiz_difficile.json")
+
     def test_oeuvre_prioritaire_sans_repli_sur_artiste(self):
         source = Path(jeu.__file__).read_text(encoding="utf-8")
         self.assertIn('ordre = ["meme_titre", "differents", "grille", "meme_artiste"]', source)
@@ -96,10 +128,14 @@ class JeuTests(unittest.TestCase):
             self.assertIsNone(raison)
             decouper.assert_called_once_with(source, cible, 0, 15, 15)
 
-    def test_dossier_audio_local_refuse_un_decalage_debut(self):
+    def test_dossier_audio_local_accepte_un_depart_apres_l_intro(self):
         with tempfile.TemporaryDirectory() as temporaire:
-            args = bt.reglages(option=1, audio_dir=temporaire, debut=2)
-            with self.assertRaisesRegex(bt.Erreur, "commencent à 0 s"):
+            args = bt.reglages(option=1, audio_dir=temporaire, debut=30)
+            duree, _, debut, longueur = bt.parametres(args)
+            self.assertEqual(debut, 30)
+            self.assertEqual(longueur, duree + (bt.DUREE_REPONSE if bt.musique_continue(duree) else 0))
+            args = bt.reglages(option=1, audio_dir=temporaire, debut=bt.DEBUT_MAX_LOCAL + 1)
+            with self.assertRaisesRegex(bt.Erreur, "Départ impossible"):
                 bt.parametres(args)
 
     def test_atelier_accepte_un_dossier_audio_local(self):
@@ -507,6 +543,7 @@ class JeuTests(unittest.TestCase):
             apercu=None,
             modifier_lot=None,
             remplacer=None,
+            nouvelles_propositions=None,
             garder_essai=None,
             renommer=None,
             supprimer=None,

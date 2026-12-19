@@ -154,6 +154,9 @@
   .edLigne.change { background: rgba(70, 210, 255, .05); }
   .edLigne.change .num::after { content: " •"; color: var(--jaune); }
   .edAlerte { grid-column: 3 / -1; font-size: 12px; color: #ffd77a; }
+  .edProps { grid-column: 3 / -1; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; }
+  .edProps > span:not(.petitgris) { border: 1px solid rgba(255, 255, 255, .15); border-radius: 8px; padding: 2px 8px; }
+  .edProps > span.bonne { border-color: var(--vert, #2fbf71); color: var(--vert, #2fbf71); }
   .edRecherche { grid-column: 3 / -1; background: rgba(0, 0, 0, .25); border-radius: 10px; padding: 10px; }
   .edRecherche ul { list-style: none; margin: 8px 0 0; padding: 0; max-height: 260px; overflow: auto; }
   .edRecherche li { display: flex; gap: 8px; align-items: center; padding: 4px 0; font-size: 14px; }
@@ -196,14 +199,17 @@
         <div class="champ" id="blocSourceEnLigne">
           <label for="source">Thème ou playlist</label>
           <textarea id="source" rows="2" spellcheck="false"
-            placeholder="Ex. : années 80, comédies musicales, rap français…&#10;ou collez un lien de playlist Deezer ou Spotify&#10;ou une liste « Artiste - Titre », un titre par ligne"></textarea>
+            placeholder="Ex. : années 80, comédies musicales, rap français…&#10;ou collez un lien Deezer, Spotify ou YouTube&#10;ou une liste « Artiste - Titre », un titre par ligne"></textarea>
         </div>
         <div class="champ" id="blocDossierAudio" hidden>
           <label for="dossierAudio">Chemin du dossier audio sur ce PC</label>
           <input type="text" id="dossierAudio" spellcheck="false" autocomplete="off"
             placeholder="Ex. : C:\Musique\Blindtest">
-          <div class="aide">Les fichiers doivent être directement dans ce dossier et nommés « Artiste - Titre ».
-            Ils restent sur ce PC et l’extrait commence au début du morceau.</div>
+          <div class="aide">Les fichiers doivent être directement dans ce dossier, nommés « Artiste - Titre » (sinon, les
+            tags artiste et titre du fichier sont utilisés). Ils restent sur ce PC. Le départ dans le morceau se règle dans
+            « Options avancées » (30 s par défaut, pour passer l'intro).<br>
+            Les fausses propositions viennent des autres morceaux du dossier : <span id="aideLeurres">3</span> morceaux au
+            moins sont gardés en réserve, jamais joués. Mettez donc quelques fichiers de plus que de questions.</div>
         </div>
         <div class="champ">
           <div class="detecte" id="detecte" aria-live="polite"></div>
@@ -222,10 +228,17 @@
             <span id="etatSon" role="status" aria-live="polite">Vérifiez que le son de l'écran est audible.</span>
           </div>
         </div>
-        <div class="champ" id="blocSpotify">
-          <span class="titre">Compte Spotify</span>
+        <details class="champ avance" id="blocComptesMusique">
+          <summary>Comptes musicaux (facultatif)</summary>
+          <div class="aide">Inutile pour un thème, une playlist publique ou une liste de titres. Seulement pour piocher dans
+            <b>vos</b> titres aimés, écoutes ou playlists privées.<br>
+            <b>Spotify</b> : cliquez sur « Se connecter » (le Client ID est facultatif : un identifiant est fourni ; mettez le
+            vôtre seulement si Spotify refuse la connexion).<br>
+            <b>Deezer</b> : il faut l'identifiant et la clé secrète d'une application créée sur developers.deezer.com
+            (Deezer n'en accepte pas toujours de nouvelles).</div>
           <div class="ligne">
-            <input type="text" id="spotifyClientId" maxlength="64" placeholder="Spotify Client ID">
+            <strong style="min-width:84px">Spotify</strong>
+            <input type="text" id="spotifyClientId" maxlength="64" placeholder="Client ID (facultatif)">
             <button class="bouton discret" id="spotifyConfigurer" type="button">Enregistrer</button>
             <button class="bouton" id="spotifyConnexion" type="button">Se connecter</button>
             <button class="bouton discret" id="spotifyDeconnexion" type="button" hidden>Déconnecter</button>
@@ -240,7 +253,24 @@
             <button class="bouton discret" id="spotifyUtiliser" type="button">Utiliser cette source</button>
           </div>
           <div class="aide" id="etatSpotify">Spotify n’est pas configuré.</div>
-        </div>
+          <hr>
+          <div class="ligne">
+            <strong style="min-width:84px">Deezer</strong>
+            <input type="text" id="deezerAppId" maxlength="32" placeholder="Application ID">
+            <input type="password" id="deezerSecret" maxlength="64" placeholder="Clé secrète">
+            <button class="bouton discret" id="deezerConfigurer" type="button">Enregistrer</button>
+            <button class="bouton" id="deezerConnexion" type="button">Se connecter</button>
+            <button class="bouton discret" id="deezerDeconnexion" type="button" hidden>Déconnecter</button>
+          </div>
+          <div class="ligne" id="ligneDeezerSources" hidden>
+            <select id="deezerSource" aria-label="Source Deezer">
+              <option value="">Choisir une source Deezer…</option>
+              <option value="deezer:aimes">Titres favoris</option>
+            </select>
+            <button class="bouton discret" id="deezerUtiliser" type="button">Utiliser cette source</button>
+          </div>
+          <div class="aide" id="etatDeezer">Deezer n’est pas configuré.</div>
+        </details>
         <div class="aide">Les extraits audio et les questions seront préparés pour le quizz sur téléphones. La première préparation peut prendre quelques minutes.</div>
 
         <div class="champ ligne">
@@ -253,7 +283,7 @@
         <details class="avance">
           <summary>Options avancées</summary>
           <div class="champ" id="blocDebut">
-            <label for="debut">Départ dans l'extrait (secondes)</label>
+            <label for="debut" id="libelleDebut">Départ dans l'extrait (secondes)</label>
             <input type="number" id="debut" min="0" step="0.5" value="0">
             <div class="aide" id="aideDebut"></div>
           </div>
@@ -331,8 +361,12 @@
       <div class="champ ligne" style="margin-bottom:8px"><label for="equipesJeu" style="margin:0">Équipes</label>
         <select id="equipesJeu" style="width:auto"><option value="0">Chacun pour soi</option><option value="2">2 équipes</option>
           <option value="3">3 équipes</option><option value="4">4 équipes</option></select>
-        <span class="petitgris">Score d'équipe = moyenne de ses joueurs ; chacun choisit son équipe sur son téléphone.</span></div>
+        <span class="petitgris">Score d'équipe = à chaque question, la moyenne des points de ses joueurs présents ; chacun choisit son équipe sur son téléphone.</span></div>
+      <label class="case" id="blocCumuler" hidden style="margin:0 0 8px"><input type="checkbox" id="cumuler">
+        <span>Manche suivante : garder les scores de la partie en cours (sinon ils repartent à zéro)</span></label>
     </div>
+    <p class="petitgris" style="margin:0 0 8px">Joueurs à distance (Internet) : ils n'entendent pas votre écran. Sur leur téléphone,
+      le bouton « 🔇 Son » fait passer l'extrait chez eux.</p>
     <label class="case" style="margin:6px 0 16px"><input type="checkbox" id="nouveauxChoix">
       <span>Refaire les 4 propositions de chaque question (1 à 3 min)</span></label>
     <div class="actions" style="justify-content:flex-end">
@@ -487,6 +521,74 @@ $("spotifyUtiliser").onclick = () => {
   majSource();
 };
 
+let deezerEtatDernier = "";
+async function rendreDeezer() {
+  if (!E?.deezer) return;
+  const d = E.deezer;
+  $("deezerConnexion").hidden = d.connecte;
+  $("deezerDeconnexion").hidden = !d.connecte;
+  $("ligneDeezerSources").hidden = !d.connecte;
+  if (!d.configure) {
+    $("etatDeezer").textContent = "Configurez l’Application ID et la clé secrète Deezer.";
+  } else if (d.connecte) {
+    $("etatDeezer").textContent = "Deezer connecté. Vos favoris et playlists sont disponibles.";
+  } else {
+    $("etatDeezer").textContent = "Deezer configuré. Cliquez sur « Se connecter ».";
+  }
+  if (d.connecte && deezerEtatDernier !== "connecte") {
+    deezerEtatDernier = "connecte";
+    try {
+      const data = await poster("/atelier/deezer/sources", {});
+      const select = $("deezerSource");
+      for (const option of [...select.querySelectorAll("[data-playlist]")]) option.remove();
+      for (const playlist of data.playlists || []) {
+        const option = document.createElement("option");
+        option.dataset.playlist = "1";
+        option.value = `deezer:${playlist.id}`;
+        option.textContent = `${playlist.nom} (${playlist.titres} titres)`;
+        select.appendChild(option);
+      }
+    } catch (e) {
+      $("etatDeezer").textContent = e.message;
+    }
+  } else if (!d.connecte) {
+    deezerEtatDernier = "";
+  }
+}
+
+$("deezerConfigurer").onclick = async () => {
+  try {
+    await poster("/atelier/deezer/configurer", {
+      app_id: $("deezerAppId").value,
+      secret: $("deezerSecret").value,
+    });
+    $("etatDeezer").textContent = "Application Deezer enregistrée.";
+  } catch (e) {
+    $("etatDeezer").textContent = e.message;
+  }
+};
+$("deezerConnexion").onclick = async () => {
+  try {
+    $("etatDeezer").textContent = "Autorisation Deezer ouverte dans votre navigateur…";
+    await poster("/atelier/deezer/connexion", {});
+  } catch (e) {
+    $("etatDeezer").textContent = e.message;
+  }
+};
+$("deezerDeconnexion").onclick = async () => {
+  try {
+    await poster("/atelier/deezer/deconnexion", {});
+    $("etatDeezer").textContent = "Deezer déconnecté.";
+  } catch (e) {
+    $("etatDeezer").textContent = e.message;
+  }
+};
+$("deezerUtiliser").onclick = () => {
+  if (!$("deezerSource").value) return;
+  $("source").value = $("deezerSource").value;
+  majSource();
+};
+
 // ---------- formulaire ----------
 function nombreParDefaut(d) {
   return E.formats.slice().sort((a, b) => Math.abs(a.duree - d) - Math.abs(b.duree - d) || a.duree - b.duree)[0].nombre;
@@ -513,11 +615,22 @@ function choisirDuree(d, puce) {
   if (!duree) { $("aideDuree").textContent = `Entre ${E.duree_min} et ${E.duree_max} secondes (les extraits Deezer durent 30 s).`; return; }
   majAideDuree();
   if (!nombreManuel) $("nombre").value = nombreParDefaut(duree);
-  const maxi = debutMaxi(duree);
-  $("blocDebut").hidden = localActif() || maxi === 0;
+  reglerDebut();
+}
+let debutLocal = null;                                 // dossier local : 30 s par défaut, pour passer l'intro
+function reglerDebut() {
+  if (!duree || !E) return;
+  const local = localActif(), maxi = local ? E.debut_max_local : debutMaxi(duree);
+  if (local && debutLocal === null) { debutLocal = true; $("debut").value = Math.min(30, maxi); }
+  if (!local && debutLocal) { debutLocal = null; $("debut").value = 0; }
+  $("blocDebut").hidden = !local && maxi === 0;
   $("debut").max = maxi;
   if (+$("debut").value > maxi) $("debut").value = maxi;
-  $("aideDebut").textContent = `De 0 à ${String(maxi).replace(".", ",")} s : utile pour éviter les intros calmes.`;
+  $("libelleDebut").textContent = local ? "Départ dans le morceau (secondes)" : "Départ dans l'extrait (secondes)";
+  $("aideDebut").textContent = local
+    ? `De 0 à ${maxi} s : passe l'intro (souvent la partie la moins reconnaissable). Un morceau trop court commence plus tôt.`
+    : `De 0 à ${String(maxi).replace(".", ",")} s : utile pour éviter les intros calmes.`;
+  $("aideLeurres").textContent = E.leurres_locaux;
 }
 $("nombre").oninput = () => { nombreManuel = $("nombre").value !== ""; };
 
@@ -539,16 +652,25 @@ function detecter(t) {
   if (lignes.length > 1 || (lignes.length === 1 && x.includes(" - ") && !/^(https?:\/\/|www\.)/.test(b)))
     return { type: "lignes", texte: lignes.length > 1 ? `Liste de ${lignes.length} titres (format « Artiste - Titre »)` : "Un seul titre (« Artiste - Titre ») : ajoutez-en un par ligne" };
   if (!x) return null;
-  if (b.includes("spotify")) return { type: "spotify", texte: "Playlist Spotify : les titres seront retrouvés sur Deezer" };
+  // lien avec ou sans « https:// » (« youtube.com/playlist?list=… ») ; un thème comme « tubes youtube » reste un thème
+  const lien = /^https?:\/\//.test(b) ? b : /^(www\.|[a-z0-9-]+(\.[a-z0-9-]+)+\/)/.test(b) && !/\s/.test(b) ? `https://${b}` : "";
+  let hote = "";
+  try { hote = lien ? new URL(lien).hostname.toLowerCase() : ""; } catch {}
+  if (b.startsWith("spotify:") || hote === "open.spotify.com" || hote.endsWith(".spotify.com") || hote === "spotify.link" || hote === "spotify.app.link")
+    return { type: "spotify", texte: "Playlist Spotify : les titres seront retrouvés sur Deezer" };
+  if (hote === "youtube.com" || hote.endsWith(".youtube.com") || hote === "youtu.be" || hote === "www.youtu.be")
+    return { type: "youtube", texte: "Playlist YouTube : les titres seront retrouvés sur Deezer (yt-dlp nécessaire)" };
+  if (b.includes("deezer:aime") || b.includes("deezer:favor")) return { type: "deezer_favoris", texte: "Favoris Deezer du compte connecté" };
+  if (/^deezer:\d+$/.test(b)) return { type: "deezer_playlist", texte: "Playlist Deezer du compte connecté" };
   if (b.includes("deezer") || /^\d{5,}$/.test(x)) return { type: "playlist", texte: "Playlist Deezer" };
-  if (/^(https?:\/\/|www\.)/.test(b)) return { type: "erreur", texte: "Lien non reconnu : seuls les liens de playlist Deezer ou Spotify sont acceptés." };
+  if (lien) return { type: "erreur", texte: "Lien non reconnu : utilisez Deezer, Spotify ou YouTube." };
   return { type: "theme", texte: `Thème « ${x} » : playlists Deezer cherchées automatiquement` };
 }
 function majSource() {
   const local = localActif();
   $("blocSourceEnLigne").hidden = local;
   $("blocDossierAudio").hidden = !local;
-  $("blocSpotify").hidden = local;
+  $("blocComptesMusique").hidden = local;
   $("aideConnexion").textContent = local
     ? "Les fichiers sont lus depuis ce PC ; aucune recherche ni aucun téléchargement Deezer n'est effectué."
     : "La recherche des titres et le téléchargement des extraits nécessitent Internet sur ce PC.";
@@ -559,9 +681,9 @@ function majSource() {
     : detecter($("source").value);
   $("detecte").textContent = d ? d.texte : "";
   $("detecte").className = "detecte" + (d && d.type === "erreur" ? " erreur" : "");
-  $("blocMelanger").hidden = !(d && (d.type === "spotify" || d.type === "lignes"
-    || d.type === "playlist" || d.type === "audio_dir"));
-  $("blocDebut").hidden = local || !duree || debutMaxi(duree) === 0;
+  $("blocMelanger").hidden = !(d && (d.type === "spotify" || d.type === "lignes" || d.type === "youtube"
+    || d.type === "playlist" || d.type === "deezer_playlist" || d.type === "audio_dir"));
+  reglerDebut();
   majAideDuree();
   const s = $("source"); s.style.height = "auto"; s.style.height = Math.min(320, s.scrollHeight + 2) + "px";
 }
@@ -587,7 +709,7 @@ function valeursForm() {
   const nombre = +$("nombre").value;
   if (!(nombre >= 1 && nombre <= 200)) throw new Error("Le nombre d'extraits doit être compris entre 1 et 200.");
   return { duree, nombre, source: local ? `local:${dossier}` : $("source").value,
-    debut: local || $("blocDebut").hidden ? 0 : +$("debut").value || 0, oeuvre: $("oeuvre").value,
+    debut: $("blocDebut").hidden ? 0 : +$("debut").value || 0, oeuvre: $("oeuvre").value,
     melanger: !$("blocMelanger").hidden && $("melanger").checked, essai: $("essai").checked };
 }
 async function envoyer(chemin, corps) {
@@ -774,19 +896,19 @@ function rendreLots() {
   const cle2 = JSON.stringify([E.lots, E.partie && E.partie.lot]);
   if (cle2 === dernierLots) return;
   dernierLots = cle2;
-  const groupes = [["actuel", "Actuels"], ["essai", "Essais"], ["archive", "Archives"]];
+  const groupes = [["actuel", "Actuels"], ["essai", "Essais"], ["archive", "Précédents (toujours jouables)"]];
   let h = "";
   for (const [cat, titre] of groupes) {
     const ls = E.lots.filter((l) => l.categorie === cat);
     if (!ls.length) continue;
     const liste = `<ul class="lots">${ls.map(ligneLot).join("")}</ul>`;
-    h += cat === "archive"
+    h += cat === "archive" && ls.length > 6                // longue liste : repliée, mais on voit qu'elle existe
       ? `<details class="archives"><summary class="groupe">${titre} (${ls.length})</summary>${liste}</details>`
-      : `<div class="groupe">${titre}</div>${liste}`;
+      : `<div class="groupe">${titre}${cat === "archive" ? ` (${ls.length})` : ""}</div>${liste}`;
   }
   const ouvert = $("lots").querySelector("details.archives")?.open;
   $("lots").innerHTML = h || `<p class="vide">Aucun blind test pour l'instant : fabriquez le premier ci-dessus.</p>`;
-  if (ouvert) $("lots").querySelector("details.archives").open = true;
+  if (ouvert && $("lots").querySelector("details.archives")) $("lots").querySelector("details.archives").open = true;
   for (const b of $("lots").querySelectorAll("[data-action]")) brancher(b);
 }
 
@@ -802,7 +924,7 @@ function brancher(b) {
   };
   else if (b.dataset.action === "supprimer") b.onclick = () => {
     const l = E.lots.find((x) => x.id === lot) || {};
-    if (confirm(`Mettre « ${l.nom} » à la corbeille ? (récupérable depuis la corbeille de Windows)`))
+    if (confirm(`Mettre « ${l.nom} » à la corbeille ? (récupérable depuis la corbeille)`))
       poster("/atelier/lot/supprimer", { lot }).catch((e) => alert(e.message));
   };
   else if (b.dataset.action === "dossier") b.onclick = () => poster("/atelier/ouvrir", { lot }).catch((e) => alert(e.message));
@@ -828,9 +950,12 @@ function ouvrirJouer(lot, reprise = false) {
   if (!$("modes").children.length) $("modes").innerHTML = E.modes.map((m, i) => `<label><input type="radio" name="mode" value="${esc(m.id)}" ${i ? "" : "checked"}>
     <span>${esc(m.nom)}<small>${esc(m.aide)}</small></span></label>`).join("");
   const p = E.partie, avertir = [];
+  // une partie avec des joueurs : la suivante peut garder leurs scores (soirée en plusieurs manches)
+  $("blocCumuler").hidden = reprise || !(p && p.joueurs > 0 && p.phase !== "attente");
+  $("cumuler").checked = false;
   if (p && (p.phase === "question" || p.phase === "resultats"))
     avertir.push(`Une partie est en cours (question ${p.numero} / ${p.total}) : elle sera remplacée. `
-      + "Les joueurs inscrits restent connectés, leurs scores repartent à zéro.");
+      + "Les joueurs inscrits restent connectés ; leurs scores repartent à zéro, sauf si vous cochez « garder les scores ».");
   if (E.reprise && !reprise) avertir.push("La partie interrompue ne pourra plus être reprise.");
   $("jouerRemplace").hidden = !avertir.length;
   $("jouerRemplace").textContent = avertir.join(" ");
@@ -852,7 +977,8 @@ $("dJouer").addEventListener("close", async () => {
   try {
     const mode = (document.querySelector('#modes input[name="mode"]:checked') || {}).value || "classique";
     const d = await poster("/atelier/jouer", { lot: lotAJouer, internet, reprise: repriseAJouer, mode, equipes: +$("equipesJeu").value,
-      nouveaux_choix: !repriseAJouer && $("nouveauxChoix").checked });
+      nouveaux_choix: !repriseAJouer && $("nouveauxChoix").checked,
+      cumuler: !repriseAJouer && !$("blocCumuler").hidden && $("cumuler").checked });
     $(d.tache ? "tFab" : "tPartie").scrollIntoView({ behavior: "smooth", block: "start" });
   } catch (e) { alert(e.message); }
 });
@@ -983,6 +1109,9 @@ async function chargerEditeur(lot, garderMessage) {
       <div class="edChamps">${champs.map(([k, lib]) => `<div><label>${lib}</label><input type="text" data-k="${k}" maxlength="150" value="${esc(q[k])}" ${d.en_jeu ? "disabled" : ""}></div>`).join("")}</div>
       <div class="edBoutons"><button class="bouton discret petit" type="button" data-remplacer="${q.n}" ${d.en_jeu ? "disabled" : ""}>Remplacer</button></div>
       ${q.alertes.length ? `<div class="edAlerte">⚠ ${q.alertes.map(esc).join(" · ")}</div>` : ""}
+      ${q.propositions && q.propositions.length ? `<div class="edProps"><span class="petitgris">${q.consigne ? esc(q.consigne) + " · " : ""}Propositions :</span>
+        ${q.propositions.map((x) => `<span class="${x.bonne ? "bonne" : ""}">${esc(x.texte)}</span>`).join("")}
+        <button class="bouton discret petit" type="button" data-props="${q.n}" ${d.en_jeu ? "disabled" : ""} title="Tirer d'autres fausses propositions pour cette question">Nouvelles propositions</button></div>` : ""}
     </div>`).join("");
   for (const ligne of $("edListe").querySelectorAll(".edLigne")) {
     const q = d.questions[+ligne.dataset.n - 1];
@@ -992,6 +1121,14 @@ async function chargerEditeur(lot, garderMessage) {
   for (const b of $("edListe").querySelectorAll(".lecture")) b.onclick = () =>
     lire($("edSon"), b, url("/atelier/audio", { lot, n: b.dataset.n, v: d.modifie }));
   for (const b of $("edListe").querySelectorAll("[data-remplacer]")) b.onclick = () => ouvrirRecherche(b.closest(".edLigne"));
+  for (const b of $("edListe").querySelectorAll("[data-props]")) b.onclick = async () => {
+    if (lignesModifiees().length) return alert("Enregistrez d'abord vos corrections (bouton « Enregistrer »).");
+    try {
+      await poster("/atelier/lot/propositions", { lot: editeur.lot, n: +b.dataset.props });
+      b.disabled = true;
+      $("edEtat").textContent = `Nouvelles propositions pour la question ${b.dataset.props.padStart(2, "0")} en cours… (rouvrez « Réponses » ensuite)`;
+    } catch (e) { alert(e.message); }
+  };
   $("edEnregistrer").disabled = d.en_jeu;
   if (!garderMessage) $("edEtat").textContent = "";
   if (!$("dEditeur").open) $("dEditeur").showModal();
@@ -1072,6 +1209,7 @@ async function boucle() {
     version = E.version;
     if (premier) { initForm(); majSource(); premier = false; }
     rendreSpotify();
+    rendreDeezer();
     rendreFabrication(); rendrePartie(); rendreLots(); rendreBoutons();
     boucle();
   } catch {

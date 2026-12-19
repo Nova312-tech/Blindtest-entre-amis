@@ -17,6 +17,12 @@
   [hidden] { display: none !important; }
   header { display: flex; justify-content: space-between; align-items: center; font-weight: 700; color: var(--doux); }
   header .score { color: var(--cyan); }
+  header .droite { display: flex; align-items: center; gap: 10px; }
+  #boutonSon { border: 1px solid rgba(255,255,255,.25); border-radius: 999px; background: rgba(255,255,255,.08);
+    color: var(--texte); font: inherit; font-size: 14px; padding: 4px 10px; }
+  #boutonSon.actif { border-color: var(--cyan); background: rgba(70,210,255,.18); }
+  #monChoix { margin-top: 6px; }
+  #monChoix b { color: var(--texte); }
   .ecran { flex: 1; display: flex; flex-direction: column; justify-content: center; text-align: center; gap: 14px; }
   h1 { margin: 0; font-size: 30px; font-weight: 900; text-shadow: 0 0 14px rgba(70, 210, 255, .5); }
   .etiquette { letter-spacing: .14em; text-transform: uppercase; color: var(--cyan); font-size: 13px; font-weight: 700; }
@@ -97,7 +103,7 @@
   #voileBrouillard { z-index: 4; background: rgba(220, 232, 255, .48); backdrop-filter: blur(10px);
     animation: dissiper 8s ease-out 2s both; }
   @keyframes dissiper { 0%, 20% { opacity: 1; backdrop-filter: blur(12px); } 100% { opacity: 0; backdrop-filter: blur(0); } }
-  #effetTomate { z-index: 5; overflow: hidden; animation: tomatePasse 10s ease-out both; }
+  #effetTomate { z-index: 5; overflow: hidden; animation: tomatePasse 7s ease-out both; }
   #effetTomate .eclaboussure { position: absolute; left: -6%; top: 13%; width: 112%; height: 74%;
     border-radius: 42% 58% 64% 36% / 52% 36% 64% 48%; transform: rotate(-12deg);
     background: rgba(232, 72, 65, .94); box-shadow: 0 0 0 12px rgba(255, 130, 76, .68), 0 0 0 26px rgba(232, 72, 65, .38); }
@@ -105,8 +111,13 @@
     width: 20%; height: 36%; border-radius: 50%; background: rgba(232, 72, 65, .94); }
   #effetTomate .eclaboussure::before { left: 7%; top: -18%; }
   #effetTomate .eclaboussure::after { right: 6%; bottom: -16%; }
-  #effetTomate .emojiTomate { position: absolute; left: 8%; top: 8%; font-size: clamp(72px, 23vw, 128px);
-    filter: drop-shadow(0 6px 5px rgba(0, 0, 0, .45)); animation: tomateVole 10s ease-out both; }
+  #effetTomate .emojiTomate { position: absolute; left: var(--tomate-x, 8%); top: var(--tomate-y, 8%);
+    font-size: clamp(72px, 23vw, 128px); filter: drop-shadow(0 6px 5px rgba(0, 0, 0, .45));
+    animation: tomateVoleMultiple 7s ease-out both; animation-delay: var(--tomate-delay, 0s); }
+  @keyframes tomateVoleMultiple { 0% { transform: translate(-45vw, -30vh) rotate(-180deg) scale(.8); opacity: 0; }
+    18% { transform: translate(var(--tomate-dx, 20vw), var(--tomate-dy, 8vh)) rotate(var(--tomate-r, 25deg)) scale(1.4); opacity: 1; }
+    82% { transform: translate(var(--tomate-dx, 20vw), var(--tomate-dy, 8vh)) rotate(var(--tomate-r, 25deg)) scale(1.4); opacity: 1; }
+    100% { transform: translate(40vw, 40vh) rotate(180deg) scale(.8); opacity: 0; } }
   @keyframes tomatePasse { 0%, 14% { opacity: 0; } 18%, 88% { opacity: .98; } 100% { opacity: 0; } }
   @keyframes tomateVole { 0% { transform: translate(-45vw, -30vh) rotate(-180deg) scale(.5); }
     18% { transform: translate(20vw, 8vh) rotate(25deg) scale(1.4); }
@@ -142,7 +153,10 @@
 <div id="perdu" hidden>Connexion perdue… reconnexion</div>
 <div id="barreAnim" hidden></div>
 <main>
-  <header id="entete" hidden><span id="pseudo"></span><span class="score" id="score"></span></header>
+  <header id="entete" hidden><span id="pseudo"></span>
+    <span class="droite"><button id="boutonSon" type="button" title="Entendre l'extrait sur ce téléphone (si tu joues à distance)">🔇 Son</button>
+    <span class="score" id="score"></span></span></header>
+  <audio id="sonTel" preload="auto"></audio>
 
   <section class="ecran" id="inscription">
     <div class="etiquette">Blind test</div>
@@ -159,6 +173,7 @@
     <div class="attente"></div>
     <p id="texteAttente">Regarde l'écran : la partie va commencer.</p>
     <div id="choixEquipe" hidden><p>Ton équipe (touche pour changer) :</p><div class="equipes" id="equipes"></div></div>
+    <p id="aideSon">Tu joues à distance, sans entendre l'écran ? Touche « 🔇 Son » en haut : l'extrait passera sur ce téléphone.</p>
   </section>
 
   <section id="vote" hidden style="flex:1;display:flex;flex-direction:column;position:relative">
@@ -175,7 +190,7 @@
         <button class="principal" id="anneeValider">Valider cette année</button>
       </div>
       <div id="voileBrouillard" aria-hidden="true" hidden></div>
-      <div id="effetTomate" aria-hidden="true" hidden><span class="eclaboussure"></span><span class="emojiTomate">🍅</span></div>
+      <div id="effetTomate" aria-hidden="true" hidden><span class="eclaboussure"></span></div>
       <div id="rideauCinema" aria-hidden="true" hidden><span></span><span></span></div>
     </div>
   </section>
@@ -184,6 +199,7 @@
     <h1 id="statutVote" role="status" aria-live="polite">Envoi en cours…</h1>
     <div class="attente" id="attenteVote"></div>
     <p id="texteVote">Le jeu confirme la réception.</p>
+    <p id="monChoix" hidden></p>
     <button class="principal" id="reessayerVote" type="button" hidden>Réessayer l'envoi</button>
   </section>
 
@@ -214,7 +230,7 @@ const LETTRES = ["A", "B", "C", "D"];
 let jeton = null, partieId = null, flux = null, dejaVote = null, voteEnCours = null, questionCourante = null;
 let phaseCourante = null, effetVisuelCle = null, ordreChoixCle = null, ordreChoix = null, pouvoirSelectionne = null;
 let pouvoirEnCours = false;
-let vibre = null, minuteurs = [], anneeQuestion = null;
+let vibre = null, minuteurs = [], anneeQuestion = null, dernierEtat = null, anneeMin = 1940, anneeMax = 2026;
 const NOMS_EQ = ["Rouges", "Bleus", "Jaunes", "Verts"], COULEURS_EQ = ["#e5486b", "#3f8cff", "#f2b632", "#2fbf71"];
 const NOMS_POUVOIR = {
   lettres_lentes: "Révélation au ralenti", tomate: "Tomate à l’écran", brouillard: "Brouillard",
@@ -228,14 +244,65 @@ function montrer(nom) {
   for (const s of ["inscription", "salle", "vote", "envoye", "resultat", "fin"]) $(s).hidden = s !== nom;
   $("entete").hidden = nom === "inscription";
 }
-function afficherVoteConfirme() {
+function texteChoix(e, v) {                           // ce que le joueur a répondu, en clair
+  if (!e || v === null || v === undefined) return "";
+  if (e.type === "annee") return String(v);
+  const c = (e.choix || [])[v];
+  return c ? [c.titre, c.artiste].filter(Boolean).join(" — ") : "";
+}
+function afficherVoteConfirme(texte) {
   $("statutVote").textContent = "Réponse envoyée ✔";
   $("statutVote").classList.remove("erreur");
   $("attenteVote").hidden = false;
   $("texteVote").textContent = "Le jeu a bien reçu ta réponse. Attends la fin de l'extrait…";
+  $("monChoix").hidden = !texte;
+  $("monChoix").innerHTML = texte ? `Ta réponse : <b>${echapper(texte)}</b>` : "";
   $("reessayerVote").hidden = true;
   montrer("envoye");
 }
+
+// ---------- écran allumé et son sur le téléphone (joueurs à distance) ----------
+let verrouEcran = null;
+async function garderEcranAllume() {                   // sinon l'écran se verrouille entre deux questions
+  if (!jeton || !("wakeLock" in navigator) || document.visibilityState !== "visible") return;
+  try { if (!verrouEcran || verrouEcran.released) verrouEcran = await navigator.wakeLock.request("screen"); } catch {}
+}
+document.addEventListener("visibilitychange", garderEcranAllume);
+const SILENCE = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
+let sonActif = lire("bt_son") === "1", sonQuestion = null;
+function majBoutonSon() {
+  $("boutonSon").textContent = sonActif ? "🔊 Son" : "🔇 Son";
+  $("boutonSon").classList.toggle("actif", sonActif);
+}
+$("boutonSon").onclick = () => {
+  sonActif = !sonActif;
+  ecrire("bt_son", sonActif ? "1" : "0");
+  majBoutonSon();
+  const s = $("sonTel");
+  if (!sonActif) { s.pause(); return; }
+  // le navigateur n'autorise le son qu'après un toucher : on le débloque maintenant
+  sonQuestion = null;
+  if (!s.src) s.src = SILENCE;
+  s.play().then(() => { if (dernierEtat) gererSon(dernierEtat); else s.pause(); }).catch(() => {});
+};
+function gererSon(e) {
+  const s = $("sonTel");
+  if (!sonActif || !jeton) return;
+  if (e.phase === "question") {
+    const cle = `${e.manche}-${e.numero}`;
+    if (sonQuestion !== cle) {
+      sonQuestion = cle;
+      s.src = `/son?jeton=${encodeURIComponent(jeton)}&q=${encodeURIComponent(cle)}`;
+      const ecoule = Math.max(0, e.duree - e.reste_ms / 1000);   // on se cale sur l'écran
+      s.addEventListener("loadedmetadata", () => { if (ecoule > 0.5) s.currentTime = ecoule; }, { once: true });
+      if (!e.pause) s.play().catch(() => {});
+    } else if (e.pause && !s.paused) s.pause();
+    else if (!e.pause && s.paused && !s.ended && s.src && !s.src.startsWith("data:")) s.play().catch(() => {});
+  } else if (e.phase === "resultats") {
+    if (e.duree > 25 && !s.paused) s.pause();          // comme l'écran : la musique ne continue que pour les courts extraits
+  } else if (!s.paused) s.pause();
+}
+majBoutonSon();
 function afficherEffetVisuel(malus, cleQ) {
   if (effetVisuelCle === cleQ) return;
   effetVisuelCle = cleQ;
@@ -244,7 +311,30 @@ function afficherEffetVisuel(malus, cleQ) {
   $("rideauCinema").hidden = true;
   $("malusAnnonce").textContent = malus ? `${malus.nom} !` : "";
   if (malus?.id === "brouillard") $("voileBrouillard").hidden = false;
-  if (malus?.id === "tomate") $("effetTomate").hidden = false;
+  if (malus?.id === "tomate") {
+    const zone = $("effetTomate");
+    zone.querySelectorAll(".emojiTomate").forEach(el => el.remove());
+    const positions = [
+      ["8%", "8%", "-14vw", "-4vh", "-28deg"],
+      ["58%", "18%", "8vw", "12vh", "32deg"],
+      ["28%", "68%", "-4vw", "-10vh", "18deg"],
+      ["70%", "72%", "-10vw", "-18vh", "-34deg"],
+    ];
+    for (let i = 0; i < 4; i++) {
+      const tomate = document.createElement("span");
+      tomate.className = "emojiTomate";
+      tomate.textContent = "🍅";
+      const [x, y, dx, dy, rotation] = positions[i];
+      tomate.style.setProperty("--tomate-x", x);
+      tomate.style.setProperty("--tomate-y", y);
+      tomate.style.setProperty("--tomate-dx", dx);
+      tomate.style.setProperty("--tomate-dy", dy);
+      tomate.style.setProperty("--tomate-r", rotation);
+      tomate.style.setProperty("--tomate-delay", `${i * 0.08}s`);
+      zone.appendChild(tomate);
+    }
+    zone.hidden = false;
+  }
   if (malus?.id === "ecran_cinema") $("rideauCinema").hidden = false;
 }
 function afficherPouvoirs(e, moi) {
@@ -370,6 +460,7 @@ let version = -1, tour = 0, echecs = 0;
 function ecouter() {
   const monTour = ++tour;                              // une seule boucle active à la fois
   version = -1;
+  garderEcranAllume();
   const boucle = async () => {
     if (monTour !== tour || !jeton) return;
     try {
@@ -390,9 +481,14 @@ function ecouter() {
 
 function rendre(e) {
   phaseCourante = e.phase;
-  if (e.moi === null) {                                 // partie redémarrée : on se réinscrit
-    jeton = null; ecrire("bt_jeton", ""); montrer("inscription"); tour++; return;
+  if (e.moi === null) {                                 // partie redémarrée (ou joueur retiré) : on se réinscrit
+    if (jeton && e.partie === partieId)
+      $("erreur").textContent = "Tu n'es plus dans la partie (retiré depuis l'écran). Tu peux la rejoindre à nouveau.";
+    jeton = null; ecrire("bt_jeton", ""); montrer("inscription"); tour++; $("sonTel").pause(); return;
   }
+  dernierEtat = e;
+  if (e.annee_min) { anneeMin = e.annee_min; anneeMax = e.annee_max; }
+  gererSon(e);
   const moi = e.moi;
   minuteurs.forEach((id) => { clearTimeout(id); clearInterval(id); }); minuteurs = [];
   afficherPouvoirs(e, moi);
@@ -422,10 +518,10 @@ function rendre(e) {
     if (moi.a_vote) {
       dejaVote = cleQ;
       voteEnCours = null;
-      afficherVoteConfirme();
+      afficherVoteConfirme(texteChoix(e, moi.vote));
       return;
     }
-    if (dejaVote === cleQ) { afficherVoteConfirme(); return; }
+    if (dejaVote === cleQ) { afficherVoteConfirme(texteChoix(e, moi.vote)); return; }
     $("numero").textContent = `${e.numero} / ${e.total}`;
     $("consigneTel").textContent = e.pause ? "⏸ Pause : attends la reprise" : (e.consigne || "");
     $("consigneTel").hidden = !e.consigne && !e.pause;
@@ -433,7 +529,11 @@ function rendre(e) {
     $("annee").hidden = e.type !== "annee";
     $("boutons").hidden = e.type === "annee";
     if (e.type === "annee") {                           // mode « Trouver l'année » : curseur
-      if (anneeQuestion !== cleQ) { anneeQuestion = cleQ; reglerAnnee(2000); }
+      if (anneeQuestion !== cleQ) {
+        anneeQuestion = cleQ;
+        $("anneeCurseur").min = anneeMin; $("anneeCurseur").max = anneeMax;
+        reglerAnnee(Math.round((anneeMin + anneeMax) / 2 / 5) * 5);
+      }
       $("anneeValider").disabled = !!e.pause;
       $("anneeValider").onclick = () => voter(cleQ, +$("anneeCurseur").value);
       montrer("vote");
@@ -468,7 +568,8 @@ function rendre(e) {
     montrer("vote");
   } else if (e.phase === "resultats") {
     const d = moi.dernier || {};
-    const bonneTxt = e.type === "annee" ? `<b>${e.annee}</b>` : `<b>${echapper(e.choix[e.bonne].titre)}</b><br>${echapper(e.choix[e.bonne].artiste)}`;
+    const bonne = e.reponse || (e.choix || [])[e.bonne] || {};   // « Qui chante ? » : le titre n'était pas sur les cartes
+    const bonneTxt = e.type === "annee" ? `<b>${e.annee}</b>` : `<b>${echapper(bonne.titre)}</b><br>${echapper(bonne.artiste)}`;
     const extras = [
       d.double && d.gain ? "×2 points !" : "",
       d.bonus ? `🔥 Série de ${d.serie} : +${d.bonus}` : "",
@@ -539,14 +640,14 @@ function barreAnimateur(e, moi) {
   b.innerHTML = `<span class="couronne">👑 Tu es l'animateur</span>${boutons}`;
   b.hidden = !boutons;
   for (const x of b.querySelectorAll("button")) x.onclick = () => {
-    if (x.dataset.a === "rejouer" && !confirm("Rejouer ce blind test avec les mêmes joueurs ? Les scores repartent à zéro.")) return;
+    if (x.dataset.a === "rejouer" && !confirm("Rejouer ce blind test avec les mêmes joueurs ? Les scores repartent à zéro ; les questions et les réponses changent de place.")) return;
     x.disabled = true;
     animer(x.dataset.a);
   };
 }
 
 function reglerAnnee(v) {
-  v = Math.max(1940, Math.min(2026, v));
+  v = Math.max(anneeMin, Math.min(anneeMax, v));
   $("anneeCurseur").value = v; $("anneeValeur").textContent = v;
 }
 $("anneeCurseur").oninput = () => reglerAnnee(+$("anneeCurseur").value);
@@ -567,7 +668,7 @@ async function envoyerVote(vote) {
     const d = await r.json();
     if (!r.ok || !d.ok) throw new Error(d.erreur || "Le jeu n'a pas confirmé ta réponse.");
     dejaVote = vote.numero;
-    if (questionCourante === vote.numero && phaseCourante === "question") afficherVoteConfirme();
+    if (questionCourante === vote.numero && phaseCourante === "question") afficherVoteConfirme(vote.texte);
     voteEnCours = null;
     if (navigator.vibrate) navigator.vibrate(30);
   } catch {
@@ -583,7 +684,7 @@ async function envoyerVote(vote) {
 }
 async function voter(numero, choix) {
   if (dejaVote === numero || (voteEnCours && voteEnCours.numero === numero)) return;
-  voteEnCours = { numero, choix, enCours: false };
+  voteEnCours = { numero, choix, enCours: false, texte: texteChoix(dernierEtat, choix) };
   await envoyerVote(voteEnCours);
 }
 $("reessayerVote").onclick = () => { if (voteEnCours) envoyerVote(voteEnCours); };

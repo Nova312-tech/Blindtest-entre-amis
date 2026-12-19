@@ -36,6 +36,18 @@ if %FFOK%==1 (
   if errorlevel 1 goto echec
 )
 
+rem --- yt-dlp (facultatif : playlists YouTube seulement) ---
+set YTOK=0
+where yt-dlp >nul 2>nul && set YTOK=1
+if exist "%LOCALAPPDATA%\Microsoft\WinGet\Links\yt-dlp.exe" set YTOK=1
+if %YTOK%==1 (
+  echo [OK] yt-dlp est deja installe.
+) else (
+  echo [..] Installation de yt-dlp ^(playlists YouTube, facultatif^)...
+  winget install -e --id yt-dlp.yt-dlp --accept-package-agreements --accept-source-agreements
+  if errorlevel 1 echo [!!] yt-dlp non installe : seules les playlists YouTube seront indisponibles.
+)
+
 rem --- raccourci sur le bureau ---
 powershell -NoProfile -ExecutionPolicy Bypass -Command "$s = (New-Object -ComObject WScript.Shell).CreateShortcut([IO.Path]::Combine([Environment]::GetFolderPath('Desktop'), 'Blind test.lnk')); $s.TargetPath = '%~dp0Blind test.bat'; $s.WorkingDirectory = '%~dp0'; $s.IconLocation = $env:SystemRoot + '\System32\imageres.dll,103'; $s.Description = 'Blind test entre amis'; $s.Save()"
 echo [OK] Raccourci "Blind test" cree sur le bureau.

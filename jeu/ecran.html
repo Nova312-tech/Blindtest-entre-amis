@@ -113,6 +113,7 @@
   .proches { list-style: none; padding: 0; margin: 2vh 0 0; font-size: 2.6vh; }
   .proches li { padding: .6vh 0; } .proches b { color: var(--cyan); }
   .classement li { transition: transform .9s cubic-bezier(.2, .8, .2, 1); }
+  .classement li.retirable { cursor: pointer; }
   .evol { font: 700 1.9vh Bahnschrift, sans-serif; min-width: 5vh; }
   .evol.monte { color: var(--d); } .evol.descend { color: var(--a); }
   .flamme { font-size: 2vh; color: #ffb35c; margin-left: .6vh; }
@@ -229,6 +230,7 @@ const cle = new URLSearchParams(location.search).get("cle");
 const $ = (id) => document.getElementById(id);
 const LETTRES = ["A", "B", "C", "D"];
 let etat = null, fin = 0, questionJouee = null, qrCible = null, enPause = false, resultatsVus = null, finVue = false;
+let resultatsDepuis = 0;                               // espace juste après la révélation : ignoré (double appui)
 const COULEURS_EQ = ["#e5486b", "#3f8cff", "#f2b632", "#2fbf71"];
 const AIDE = $("aideAttente").textContent;
 const ERREURS_AUDIO = {
@@ -288,10 +290,15 @@ function cartes(el, choix, comptes, bonne, forme) {
 function pastille(j) {
   return j.equipe !== null && j.equipe !== undefined ? `<span class="pastille" style="background:${COULEURS_EQ[j.equipe]}"></span>` : "";
 }
+function retirerJoueur(jeton, pseudo) {
+  if (jeton && confirm(`Retirer ${pseudo} de la partie ? (parti, téléphone éteint...) On ne l'attendra plus pour révéler les réponses.`))
+    action("retirer", { jeton });
+}
 function classement(el, liste, max, gains, anime) {
+  el.onclick = (ev) => { const li = ev.target.closest("li[data-jeton]"); if (li) retirerJoueur(li.dataset.jeton, li.dataset.pseudo); };
   el.innerHTML = liste.slice(0, max).map((j, i) => {
     const ev = gains && j.evolution ? `<span class="evol ${j.evolution > 0 ? "monte" : "descend"}">${j.evolution > 0 ? "▲" : "▼"} ${Math.abs(j.evolution)}</span>` : `<span class="evol"></span>`;
-    return `<li data-evol="${anime ? j.evolution || 0 : 0}" style="grid-template-columns:5vh 1fr 6vh auto auto"><span class="rang">${i + 1}</span>
+    return `<li data-evol="${anime ? j.evolution || 0 : 0}"${j.jeton ? ` data-jeton="${echapper(j.jeton)}" data-pseudo="${echapper(j.pseudo)}" title="Cliquer pour retirer ce joueur" class="retirable"` : ""} style="grid-template-columns:5vh 1fr 6vh auto auto"><span class="rang">${i + 1}</span>
       <span>${pastille(j)}${echapper(j.pseudo)}${j.serie >= 2 ? `<span class="flamme">🔥${j.serie}</span>` : ""}</span>${ev}
       <span class="gain">${gains && j.gain ? "+" + j.gain : ""}</span>
       <span class="score">${j.score.toLocaleString("fr-FR")}</span></li>`; }).join("");
@@ -363,14 +370,14 @@ function rendre(e) {
     questionJouee = null;                             // nouvelle partie : la question 1 sera bien jouée
     if (!$("son").paused) fondu($("son"));
     $("qr").style.visibility = "";
-    $("aideAttente").textContent = AIDE;
+    $("aideAttente").textContent = AIDE + (e.cumul ? " Manche suivante : les scores de la manche précédente sont conservés." : "");
     $("nbInscrits").textContent = e.nb_joueurs;
     $("inscrits").innerHTML = e.classement.map((j) =>
       `<button class="pseudo" data-jeton="${echapper(j.jeton)}" title="Retirer ce joueur"${j.equipe !== null && j.equipe !== undefined ? ` style="border-color:${COULEURS_EQ[j.equipe]}"` : ""}>${pastille(j)}${j.pseudo === e.animateur ? "👑 " : ""}${echapper(j.pseudo)}</button>`).join("")
       + (e.equipes ? `<div style="width:100%;margin-top:1vh">${e.equipes.map((x) => `<span class="pseudo" style="border-color:${x.couleur};cursor:default">${echapper(x.nom)} : ${x.membres}</span>`).join(" ")}</div>` : "");
     resultatsVus = null; finVue = false;
     for (const b of $("inscrits").querySelectorAll("button"))
-      b.onclick = () => { if (confirm(`Retirer ${b.textContent} de la partie ?`)) action("retirer", { jeton: b.dataset.jeton }); };
+      b.onclick = () => retirerJoueur(b.dataset.jeton, b.textContent);
     $("lancer").disabled = e.nb_joueurs === 0;
     $("lancer").textContent = e.numero > 0 ? `Reprendre à la question ${e.numero + 1}` : "Lancer la partie";
   } else if (e.phase === "question") {
@@ -381,7 +388,10 @@ function rendre(e) {
     $("bandeauDouble").hidden = !e.double;
     $("annee").hidden = e.type !== "annee";
     $("choix").hidden = e.type === "annee";
-    $("compteurVotes").textContent = `${e.nb_votes} / ${e.nb_joueurs} réponse${e.nb_votes > 1 ? "s" : ""}`;
+    // les téléphones sans nouvelles depuis 40 s (écran éteint, réseau coupé) ne sont plus attendus
+    const presents = e.nb_presents ?? e.nb_joueurs, absents = e.nb_joueurs - presents;
+    $("compteurVotes").textContent = `${e.nb_votes} / ${presents} réponse${e.nb_votes > 1 ? "s" : ""}`
+      + (absents > 0 ? ` · ${absents} absent${absents > 1 ? "s" : ""}` : "");
     fin = performance.now() + e.reste_ms;            // recalé à chaque mise à jour (pause comprise)
     $("pause").textContent = e.pause ? "▶ Reprendre" : "⏸ Pause";
     $("bandeauPause").hidden = !e.pause;
@@ -407,7 +417,7 @@ function rendre(e) {
     if (e.type === "annee") {
       texte = `<div class="grosseAnnee">${e.annee}</div><div class="artiste">${echapper(e.chanson || "")}</div>`;
     } else {
-      const b = e.choix[e.bonne];
+      const b = e.reponse || e.choix[e.bonne];         // « Qui chante ? » : le titre, caché pendant la question
       texte = `<h1>${echapper(b.titre)}</h1><div class="artiste">${echapper(b.artiste)}</div>`
         + (e.info ? `<div class="info">${echapper(e.info)}</div>` : "");
     }
@@ -417,6 +427,7 @@ function rendre(e) {
       $("choixR").innerHTML = `<ul class="proches">${(e.proches || []).map((x) => `<li><b>${echapper(x.pseudo)}</b> : ${x.annee} ${x.ecart === 0 ? "🎯 pile !" : `(${x.ecart} an${x.ecart > 1 ? "s" : ""} d'écart)`}</li>`).join("") || "<li>Personne n'a répondu.</li>"}</ul>`;
     } else cartes($("choixR"), e.choix, e.comptes, e.bonne, e.forme);
     const nouveau = resultatsVus !== `${e.manche}-${e.numero}`;   // animation une seule fois par question
+    if (nouveau) resultatsDepuis = performance.now();
     resultatsVus = `${e.manche}-${e.numero}`;
     equipes($("equipesR"), e.equipes, true);
     classement($("classement"), e.classement, 8, true, nouveau);
@@ -440,7 +451,7 @@ function rendre(e) {
       st.plus_rapide && `<div><b>Le plus rapide</b>${echapper(st.plus_rapide.pseudo)} en ${String(st.plus_rapide.temps).replace(".", ",")} s</div>`,
       st.meilleure_serie && `<div><b>Meilleure série</b>${echapper(st.meilleure_serie.pseudo)} : ${st.meilleure_serie.serie} 🔥</div>`,
     ].filter(Boolean).join("") : "";
-    classement($("classementFinal"), p, 10, false, false);
+    classement($("classementFinal"), p.map((j) => ({ ...j, jeton: null })), 10, false, false);   // partie finie : rien à retirer
     $("statsFin").classList.remove("visible");
     // podium à suspense : 3e, puis 2e, puis le vainqueur (confettis)
     [3, 2, 1].forEach((place, k) => setTimeout(() => {
@@ -508,7 +519,7 @@ $("suivant").onclick = () => action("suivant");
 $("pause").onclick = () => action("pause");
 $("reveler").onclick = () => action("reveler");
 $("reecouter").onclick = () => { const s = $("son"); s.currentTime = 0; s.volume = 1; if (!(etat && etat.pause)) lireSon(s); };
-$("rejouer").onclick = () => { if (confirm("Rejouer ce blind test avec les mêmes joueurs ? Les scores repartent à zéro.")) action("rejouer"); };
+$("rejouer").onclick = () => { if (confirm("Rejouer ce blind test avec les mêmes joueurs ? Les scores repartent à zéro ; les questions et les réponses changent de place.")) action("rejouer"); };
 function basculerPleinEcran() {
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   else document.documentElement.requestFullscreen().catch(() => {});
@@ -521,6 +532,8 @@ document.addEventListener("keydown", (ev) => {
   if (etat && etat.phase === "question" && ev.code === "KeyP") return action("pause");
   if (etat && etat.phase === "question" && ev.code === "KeyR") return $("reecouter").click();
   if (ev.code === "Space" || ev.code === "Enter") { ev.preventDefault();
+    // touche maintenue, ou deuxième appui juste après la révélation : on ne saute pas les résultats
+    if (ev.repeat || (etat && etat.phase === "resultats" && performance.now() - resultatsDepuis < 1500)) return;
     if (etat && etat.phase !== "aucune" && (etat.phase !== "attente" || etat.nb_joueurs > 0)) action(etat.phase === "question" ? "reveler" : "suivant"); }
 });
 

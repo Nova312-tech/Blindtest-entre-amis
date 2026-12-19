@@ -1,0 +1,260 @@
+"""Tests des corrections de l'audit : propositions, parties (joueurs absents ou retirés, équipes, manches),
+dossiers audio locaux, robustesse des fichiers et des routes de l'atelier."""
+import json
+import os
+import random
+import tempfile
+import threading
+import time
+import unittest
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import blindtest as bt
+import jeu
+
+
+def question(bonne=0, n=1):
+    return {"numero": n, "audio": f"{n:02d}.mp3", "bonne": bonne,
+            "choix": [{"titre": f"Titre {i}", "artiste": f"Artiste {i}"} for i in range(4)]}
+
+
+class PartieDeTest:
+    """Partie dans un dossier temporaire, sans sauvegarde sur le vrai disque."""
+
+    def __init__(self, questions, **kwargs):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dossier = Path(self.tmp.name)
+        (self.dossier / "lot.json").write_text(json.dumps([{"id": i} for i in range(len(questions))]),
+                                               encoding="utf-8")
+        self.patch = patch.object(jeu, "FICHIER_PARTIE", self.dossier / "partie.json")
+
+    def __enter__(self):
+        self.patch.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.patch.stop()
+        self.tmp.cleanup()
+
+    def partie(self, questions, **kwargs):
+        return jeu.Partie({"questions": questions}, 10, self.dossier, "id", "123456", **kwargs)
+
+
+def inscrire(partie, *pseudos):
+    jetons = []
+    for p in pseudos:
+        j, erreur = partie.rejoindre(p, code="123456")
+        assert erreur is None
+        jetons.append(j["jeton"])
+    return jetons
+
+
+class PropositionsTests(unittest.TestCase):
+    def test_titres_affiches_sans_prefixe_ni_citation(self):
+        self.assertEqual(jeu.propre('Finale: I Will Follow Him ["Chariot"]'), "I Will Follow Him")
+        self.assertEqual(jeu.propre("Cups (Pitch Perfect’s “When I’m Gone”)"), "Cups")
+        self.assertEqual(jeu.propre("Reprise: Wait for Me"), "Wait for Me")
+        self.assertEqual(jeu.propre("Hey Jude - Remastered 2015"), "Hey Jude")
+        self.assertEqual(jeu.propre("(I've Had) The Time Of My Life"), "(I've Had) The Time Of My Life")
+        self.assertEqual(jeu.propre("Overture"), "Overture")
+
+    def test_dossier_local_jamais_plus_d_une_reponse_deja_jouee(self):
+        lot = [{"artiste": f"Joué {i}", "titre": f"Chanson {i}", "audio_local": True} for i in range(6)]
+        leurres = [{"artiste": f"Réserve {i}", "titre": f"Inédit {i}", "audio_local": True} for i in range(3)]
+        for _ in range(50):
+            for rang in range(len(lot)):
+                r = jeu.proposer_local(lot[rang], lot, leurres, rang)
+                self.assertEqual(len(r["choix"]), 4, "jamais une question à une seule proposition")
+                deja = [a for a, _ in r["choix"] if a.startswith("Joué") and a != r["bonne"][0]]
+                self.assertLessEqual(len(deja), 1)
+                a_venir = {x["artiste"] for x in lot[rang + 1:]}
+                self.assertFalse(a_venir & {a for a, _ in r["choix"]}, "réponse d'une question suivante")
+
+    def test_qui_chante_ne_donne_plus_le_titre(self):
+        with tempfile.TemporaryDirectory() as temporaire:
+            dossier = Path(temporaire)
+            (dossier / "lot.json").write_text(json.dumps([{"artiste": "Adele", "titre": "Hello"}]),
+                                              encoding="utf-8")
+            q = {"numero": 1, "audio": "01.mp3", "forme": "meme_titre", "mode": "artiste", "bonne": 2,
+                 "consigne": "Qui chante ?",
+                 "choix": [{"artiste": n, "titre": "Hello"} for n in ("Duffy", "Birdy", "Adele", "Lorde")]}
+            x = jeu.questions_du_mode({"questions": [q]}, dossier, "classique")[0]
+            self.assertEqual([c["titre"] for c in x["choix"]], ["Duffy", "Birdy", "Adele", "Lorde"])
+            self.assertTrue(all(c["artiste"] == "" for c in x["choix"]))
+            self.assertEqual(x["reponse"], {"titre": "Hello", "artiste": "Adele"})
+            with patch.object(jeu, "FICHIER_PARTIE", dossier / "partie.json"):
+                p = jeu.Partie({"questions": [x]}, 10, dossier, "id", "123456")
+                (jeton,) = inscrire(p, "Camille")
+                p.lancer_question(0)
+                self.assertIsNone(p.etat(jeton).get("reponse"))       # rien pendant la question
+                p.voter(jeton, 2)
+                e = p.etat(jeton)
+                self.assertEqual(e["reponse"]["titre"], "Hello")
+                self.assertEqual(p.stats[0]["reponse"], "Hello — Adele")
+                p.minuteur.cancel()
+
+    def test_mode_difficile_garde_ses_propositions_a_part(self):
+        with tempfile.TemporaryDirectory() as temporaire:
+            dossier = Path(temporaire)
+            lot = [{"artiste": f"A{i}", "titre": f"T{i}", "audio_local": True, "genre": "Pop"} for i in range(5)]
+            lot[0]["audio_leurres"] = [{"artiste": f"R{i}", "titre": f"L{i}", "audio_local": True} for i in range(3)]
+            (dossier / "lot.json").write_text(json.dumps(lot), encoding="utf-8")
+            classique = jeu.preparer_quiz(dossier)
+            difficile = jeu.preparer_quiz(dossier, difficile=True)
+            self.assertTrue((dossier / "quiz.json").exists())
+            self.assertTrue((dossier / "quiz_difficile.json").exists())
+            self.assertFalse(json.loads((dossier / "quiz.json").read_text(encoding="utf-8")).get("difficile"))
+            self.assertEqual(jeu.lire_quiz_pret(dossier)["questions"], classique["questions"])
+            self.assertEqual(jeu.lire_quiz_pret(dossier, True)["questions"], difficile["questions"])
+
+    def test_revanche_melange_questions_et_reponses_sans_perdre_la_bonne(self):
+        random.seed(3)
+        qs = [question(bonne=n % 4, n=n) for n in range(1, 9)]
+        bonnes = {q["audio"]: q["choix"][q["bonne"]]["titre"] for q in qs}
+        melangees = jeu.melanger_questions([dict(q, choix=list(q["choix"])) for q in qs])
+        self.assertNotEqual([q["audio"] for q in melangees], [q["audio"] for q in qs])
+        for q in melangees:
+            self.assertEqual(q["choix"][q["bonne"]]["titre"], bonnes[q["audio"]])
+
+
+class PartieTests(unittest.TestCase):
+    def test_joueur_retire_en_pleine_question_n_est_plus_attendu(self):
+        with PartieDeTest([question()]) as t:
+            p = t.partie([question()])
+            a, b = inscrire(p, "Alex", "Bea")
+            p.lancer_question(0)
+            self.assertTrue(p.voter(a, 0))
+            self.assertEqual(p.phase, "question")                  # on attend Bea
+            self.assertTrue(p.retirer(b))
+            self.assertEqual(p.phase, "resultats")                 # plus personne à attendre
+            self.assertIsNone(p.etat(b)["moi"])                    # son téléphone revient à l'inscription
+
+    def test_telephone_silencieux_n_est_plus_attendu(self):
+        with PartieDeTest([question()]) as t:
+            p = t.partie([question()])
+            a, b = inscrire(p, "Alex", "Bea")
+            p.lancer_question(0)
+            p.vus[b] = time.monotonic() - jeu.PRESENCE_MAX - 1     # écran éteint depuis longtemps
+            self.assertEqual(p.etat(hote=True)["nb_presents"], 1)
+            self.assertTrue(p.voter(a, 0))
+            self.assertEqual(p.phase, "resultats")
+
+    def test_score_d_equipe_ne_chute_pas_quand_quelqu_un_arrive(self):
+        qs = [question(n=1), question(n=2)]
+        with PartieDeTest(qs) as t:
+            p = t.partie(qs, equipes=2)
+            a, b = inscrire(p, "Alex", "Bea")                      # une équipe chacun
+            p.lancer_question(0)
+            p.voter(a, 0)
+            p.voter(b, 1)
+            eq_a = p.joueurs[a]["equipe"]
+            score_avant = p.scores_equipes[eq_a]
+            self.assertGreater(score_avant, 0)
+            (c,) = inscrire(p, "Chris")                             # arrive en cours de partie
+            p.joueurs[c]["equipe"] = eq_a
+            equipe = next(x for x in p.etat(hote=True)["equipes"] if x["indice"] == eq_a)
+            self.assertEqual(equipe["score"], score_avant)          # avant : moyenne des totaux, divisée par 2
+            p.minuteur and p.minuteur.cancel()
+
+    def test_manche_suivante_peut_garder_les_scores(self):
+        qs = [question()]
+        with PartieDeTest(qs) as t:
+            p1 = t.partie(qs)
+            (a,) = inscrire(p1, "Alex")
+            p1.lancer_question(0)
+            p1.voter(a, 0)
+            score = p1.joueurs[a]["score"]
+            p2 = t.partie(qs, precedente=p1, cumuler=True)
+            self.assertEqual(p2.joueurs[a]["score"], score)
+            self.assertTrue(p2.etat(hote=True)["cumul"])
+            p2.lancer_question(0)
+            p2.voter(a, 1)                                          # raté : le score ne bouge pas
+            p2.suivant()
+            self.assertEqual(p2.etat(a)["moi"]["evolution"][0], {"numero": 0, "score": score})
+            p3 = t.partie(qs, precedente=p2)                        # sans cumul : retour à zéro
+            self.assertEqual(p3.joueurs[a]["score"], 0)
+
+    def test_bornes_du_curseur_annee_suivent_le_blind_test(self):
+        qs = [{"type": "annee", "annee": 1932, "audio": "01.mp3"}, {"type": "annee", "annee": 2001, "audio": "02.mp3"}]
+        self.assertEqual(jeu.bornes_annees(qs)[0], 1930)
+        self.assertGreaterEqual(jeu.bornes_annees(qs)[1], 2026)
+        self.assertEqual(jeu.bornes_annees([])[0], 1940)
+
+    def test_son_reserve_aux_joueurs_pendant_la_question(self):
+        with PartieDeTest([question()]) as t:
+            p = t.partie([question()])
+            (a,) = inscrire(p, "Alex")
+            self.assertIsNone(p.son(a))                             # salle d'attente
+            p.lancer_question(0)
+            self.assertEqual(p.son(a).name, "01.mp3")
+            self.assertIsNone(p.son("inconnu"))
+            p.minuteur.cancel()
+
+
+class FabricationTests(unittest.TestCase):
+    def test_remplacement_de_fichier_reessaie_si_windows_le_bloque(self):
+        with tempfile.TemporaryDirectory() as temporaire:
+            source, cible = Path(temporaire) / "a.tmp", Path(temporaire) / "a.json"
+            source.write_text("{}", encoding="utf-8")
+            vrai, essais = os.replace, []
+
+            def replace(a, b):
+                essais.append(1)
+                if len(essais) < 3:
+                    raise PermissionError("Accès refusé")
+                vrai(a, b)
+
+            with patch.object(bt.os, "replace", side_effect=replace), patch.object(bt.time, "sleep"):
+                bt.remplacer_fichier(source, cible)
+            self.assertEqual(len(essais), 3)
+            self.assertTrue(cible.exists())
+
+    def test_titres_de_fichiers_locaux_nettoyes(self):
+        self.assertEqual(bt.nettoyer_titre_local("Eminem - Stan (Official Video) ft. Dido", "Eminem"), "Stan")
+        self.assertEqual(bt.nettoyer_titre_local("Queen – Bohemian Rhapsody [Official Lyric Video]", "Queen"),
+                         "Bohemian Rhapsody")
+        self.assertTrue(bt.titre_de_video("Stan (Official Music Video)"))
+        self.assertFalse(bt.titre_de_video("Stan"))
+
+    def test_dossier_local_garde_trois_morceaux_en_reserve(self):
+        cands = [{"audio_local": True} for _ in range(10)]
+        notes = []
+        self.assertEqual(bt.reserver_leurres(cands, 10, notes), 7)
+        self.assertTrue(notes)
+        self.assertEqual(bt.reserver_leurres([{"audio_local": True}] * 15, 10), 10)
+        self.assertEqual(bt.reserver_leurres([{"id": 1}] * 10, 10), 10)        # Deezer : rien à garder
+
+    def test_oeuvres_de_comedies_musicales_reconnues(self):
+        self.assertEqual(bt.oeuvre_citee("Cups (Pitch Perfect’s “When I’m Gone”)"), "Pitch Perfect")
+        self.assertFalse(bt.COMPILATIONS.search(bt.normaliser("The Greatest Showman")))
+
+    def test_routes_comptes_musicaux_repondent(self):
+        app = SimpleNamespace(cle_atelier="cle-test", apercu=None, modifier_lot=None, remplacer=None,
+                              nouvelles_propositions=None, garder_essai=None, renommer=None, supprimer=None)
+        serveur = ThreadingHTTPServer(("127.0.0.1", 0), jeu.fabriquer_gestionnaire(app))
+        fil = threading.Thread(target=serveur.serve_forever)
+        fil.start()
+        try:
+            def poster(chemin):
+                demande = urllib.request.Request(f"http://127.0.0.1:{serveur.server_port}{chemin}?cle=cle-test",
+                                                 data=b"{}", headers={"Content-Type": "application/json"},
+                                                 method="POST")
+                with urllib.request.urlopen(demande) as reponse:
+                    return json.load(reponse)
+
+            with patch.object(bt, "spotify_lister_playlists", return_value=[{"id": "x"}]):
+                self.assertEqual(poster("/atelier/spotify/playlists"), {"playlists": [{"id": "x"}], "ok": True})
+            with patch.object(bt, "deezer_lister_sources", return_value={"playlists": []}):
+                self.assertEqual(poster("/atelier/deezer/sources"), {"playlists": [], "ok": True})
+        finally:
+            serveur.shutdown()
+            fil.join()
+            serveur.server_close()
+
+
+if __name__ == "__main__":
+    unittest.main()
