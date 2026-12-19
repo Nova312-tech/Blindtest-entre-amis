@@ -1,5 +1,31 @@
 # Nouveautés
 
+## Version 2.3.0
+
+- **Nouvelles sources** : playlists YouTube (avec yt-dlp, posé par les installateurs), et compte Deezer
+  (favoris et playlists privées) dans le bloc « Comptes musicaux (facultatif) » de l’atelier.
+- **Mode Difficile** : il faut trouver la chanson précise parmi des artistes et des œuvres proches. Ses
+  propositions sont gardées à part et ne remplacent plus celles du mode classique.
+- **Propositions plus justes** : au plus une réponse déjà jouée parmi les leurres (avant, la bonne réponse était
+  parfois « la seule qu’on n’a pas encore entendue ») ; titres nettoyés (« Finale: », « ["Chariot"] ») ;
+  pour « Qui chante ? », le titre n’est plus écrit sur les 4 cartes mais donné avec la réponse.
+  L’éditeur montre les 4 propositions et peut en tirer de nouvelles pour une question.
+- **Dossier audio local** : 3 morceaux gardés en réserve pour les fausses propositions (plus de question à une
+  seule réponse), départ à 30 s dans le morceau (réglable jusqu’à 2 min), titres de vidéos nettoyés
+  (« (Official Video) », « [Lyrics] »), tags complets préférés au nom de fichier.
+- **Pendant la partie** : un joueur peut être retiré à tout moment (clic sur son pseudo) ; un téléphone sans
+  nouvelles depuis 40 s n’est plus attendu ; la barre d’espace ne saute plus les résultats par mégarde ; chaque
+  joueur voit la réponse qu’il a donnée ; l’écran du téléphone reste allumé.
+- **Équipes** : à chaque question, une équipe gagne la moyenne de ses joueurs présents (plus de chute quand
+  quelqu’un arrive ou s’en va).
+- **Soirées en plusieurs manches** : option « garder les scores » en relançant une partie ; « Rejouer » change
+  l’ordre des questions et la place des réponses.
+- **Joueurs à distance** : bouton « 🔇 Son » sur le téléphone pour entendre l’extrait chez soi.
+- **Corrections** : Mac de nouveau pris en charge (outils, polices, corbeille, veille) ; connexion des comptes
+  Spotify et Deezer qui échouait ; enregistrement du quiz qui échouait parfois sous Windows (fichier occupé) ;
+  « The Greatest Showman » et « Pitch Perfect » reconnus comme œuvres ; un thème contenant « youtube » n’est
+  plus pris pour un lien ; mode « Trouver l’année » : curseur adapté aux années du blind test.
+
 ## Version 2.2.0
 
 - **Dossier audio local** : nouvelle source dans l’atelier pour utiliser vos propres fichiers (MP3, M4A, WAV,
