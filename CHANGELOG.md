@@ -1,5 +1,13 @@
 # Nouveautés
 
+## Version 2.3.2
+
+- **Playlists Spotify du compte de nouveau lisibles** : depuis le changement de Spotify de février 2026, le
+  programme ne pouvait plus lire les titres d'aucune playlist du compte (refus de Spotify). Il utilise maintenant
+  la nouvelle méthode de Spotify, et la liste de l'atelier affiche de nouveau le nombre de titres.
+- **Playlists d'un autre compte** (mixes créés par Spotify...) : Spotify n'en donne plus le contenu ; elles sont
+  lues par leur page publique, avec un message clair si c'est impossible.
+
 ## Version 2.3.1
 
 - **Quitter arrête vraiment le blind test** : fermer ses onglets (atelier et écran de jeu) l'arrête de lui-même
