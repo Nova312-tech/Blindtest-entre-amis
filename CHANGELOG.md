@@ -1,5 +1,16 @@
 # Nouveautés
 
+## Version 2.3.1
+
+- **Quitter arrête vraiment le blind test** : fermer ses onglets (atelier et écran de jeu) l'arrête de lui-même
+  30 secondes plus tard, après la fin d'une fabrication en cours. Avant, l'application Windows, qui n'a pas de
+  fenêtre, continuait de tourner en arrière-plan jusqu'à l'arrêt du PC. « Quitter » arrête tout, fabrication comprise.
+- **Mises à jour propres** : l'installateur ferme le blind test s'il est ouvert et désinstalle l'ancienne version
+  avant d'installer la nouvelle. Les blind tests, l'historique et les comptes sont gardés.
+- **Corrections** : la page s'ouvrait sur « réservé à ce PC » quand un autre blind test (ancienne version encore
+  ouverte, copie lancée depuis le code source) occupait la même adresse ; deux blind tests ouverts en même temps
+  se partageaient cette adresse au lieu d'en prendre chacun une.
+
 ## Version 2.3.0
 
 - **Nouvelles sources** : playlists YouTube (avec yt-dlp, posé par les installateurs), et compte Deezer
