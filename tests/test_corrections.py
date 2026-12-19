@@ -232,6 +232,37 @@ class FabricationTests(unittest.TestCase):
         self.assertEqual(bt.oeuvre_citee("Cups (Pitch Perfect’s “When I’m Gone”)"), "Pitch Perfect")
         self.assertFalse(bt.COMPILATIONS.search(bt.normaliser("The Greatest Showman")))
 
+    def test_playlists_spotify_du_compte_au_format_de_fevrier_2026(self):
+        # /tracks est refusé (403) depuis février 2026 : /items, avec chaque titre rangé sous « item »
+        def requete(chemin, token=None):
+            if "/tracks" in chemin:
+                raise bt.Erreur("Spotify a refusé la demande (403)")
+            if chemin.startswith("/me/playlists"):
+                return {"items": [{"id": "p1", "name": "Ma playlist", "public": False, "items": {"total": 2}}]}
+            if "/items" in chemin:
+                return {"items": [{"item": {"type": "track", "name": "Titre", "artists": [{"name": "Artiste"}]}},
+                                  {"item": {"type": "episode", "name": "Podcast", "artists": []}}], "next": None}
+            return {"name": "Ma playlist"}
+        with patch.object(bt, "spotify_acces", return_value="jeton"), patch.object(bt, "spotify_requete", requete):
+            self.assertEqual(bt.spotify_lister_playlists()[0]["titres"], 2)
+            self.assertEqual(bt.spotify_lire_playlist("p1"),
+                             ("Ma playlist", [{"title": "Titre", "artists": "Artiste"}]))
+
+    def test_playlist_spotify_sans_contenu_lue_par_sa_page_publique(self):
+        # playlist d'un autre compte (mix créé par Spotify...) : l'API ne donne plus son contenu
+        def requete(chemin, token=None):
+            if "/items" in chemin:
+                raise bt.Erreur("Spotify a refusé la demande (403)")
+            return {"name": "Daily Mix 1"}
+        publique = ("Daily Mix 1", [{"title": "Titre", "subtitle": "Artiste"}])
+        with patch.object(bt, "spotify_acces", return_value="jeton"), patch.object(bt, "spotify_requete", requete):
+            with patch.object(bt, "lire_spotify", return_value=publique):
+                self.assertEqual(bt.spotify_lire_playlist("p2"),
+                                 ("Daily Mix 1", [{"title": "Titre", "artists": "Artiste"}]))
+            with patch.object(bt, "lire_spotify", side_effect=bt.Erreur("privée")):
+                with self.assertRaisesRegex(bt.Erreur, "vos propres playlists"):
+                    bt.spotify_lire_playlist("p2")
+
     def test_routes_comptes_musicaux_repondent(self):
         app = SimpleNamespace(cle_atelier="cle-test", apercu=None, modifier_lot=None, remplacer=None,
                               nouvelles_propositions=None, garder_essai=None, renommer=None, supprimer=None)

@@ -408,39 +408,54 @@ def spotify_lister_playlists(maximum=50):
         "id": p["id"],
         "nom": p.get("name") or "Playlist Spotify",
         "url": p.get("external_urls", {}).get("spotify"),
-        "titres": (p.get("tracks") or {}).get("total", 0),
+        # février 2026 : « tracks » est devenu « items » dans les réponses de Spotify
+        "titres": (p.get("items") or p.get("tracks") or {}).get("total", 0),
         "privee": not bool(p.get("public")),
     } for p in items[:maximum] if p.get("id")]
 
 
-def spotify_lire_playlist(pid, nombre=500):
+def spotify_lire_playlist(pid, nombre=500, notes=None):
+    """Playlist du compte. Depuis février 2026, Spotify a supprimé /playlists/{id}/tracks (refusé avec 403 : plus
+    aucune playlist du compte ne se lisait) au profit de /items, où chaque titre est rangé sous « item ». Il ne
+    donne plus le contenu que des playlists de l'utilisateur : pour les autres (mixes créés par Spotify...),
+    on lit la page publique de la playlist, comme pour un lien collé."""
     token = spotify_acces()
-    meta = spotify_requete(f"/playlists/{pid}?fields=name,tracks.total", token)
-    pistes, offset = [], 0
-    while offset < nombre:
-        data = spotify_requete(
-            f"/playlists/{pid}/tracks?limit=50&offset={offset}&market=from_token",
-            token,
-        )
-        elements = data.get("items") or []
-        if not elements:
-            break
-        for item in elements:
-            piste = item.get("track")
-            if not piste or piste.get("is_local"):
-                continue
-            artistes = ", ".join(a.get("name", "") for a in piste.get("artists") or [])
-            titre = piste.get("name")
-            if titre:
-                pistes.append({"title": titre, "artists": artistes})
-            if len(pistes) >= nombre:
+    nom = spotify_requete(f"/playlists/{pid}?fields=name", token).get("name") or "Playlist Spotify"
+    pistes, offset, refus = [], 0, None
+    try:
+        while offset < nombre:
+            data = spotify_requete(f"/playlists/{pid}/items?limit=50&offset={offset}&market=from_token", token)
+            elements = data.get("items") or []
+            if not elements:
                 break
-        if len(pistes) >= nombre or not data.get("next"):
-            break
-        offset += 50
-    if not pistes:
-        raise Erreur("Cette playlist Spotify est vide ou inaccessible.")
-    return meta.get("name") or "Playlist Spotify", pistes
+            for element in elements:
+                piste = element.get("item") or element.get("track")
+                if not piste or piste.get("is_local") or piste.get("type", "track") != "track":
+                    continue                             # fichier local, épisode de podcast
+                artistes = ", ".join(a.get("name", "") for a in piste.get("artists") or [])
+                titre = piste.get("name")
+                if titre:
+                    pistes.append({"title": titre, "artists": artistes})
+                if len(pistes) >= nombre:
+                    break
+            if len(pistes) >= nombre or not data.get("next"):
+                break
+            offset += 50
+    except Erreur as e:
+        if pistes:
+            raise
+        refus = e
+    if pistes:
+        return nom, pistes
+    try:
+        nom_public, publiques = lire_spotify(f"https://open.spotify.com/playlist/{pid}", notes)
+    except Erreur:
+        publiques = []
+    if publiques:
+        return nom_public or nom, [{"title": p.get("title"), "artists": p.get("subtitle") or ""} for p in publiques]
+    raise Erreur("Cette playlist Spotify est vide, ou Spotify n'en donne pas le contenu : depuis 2026, il ne le donne "
+                 "que pour vos propres playlists et pour les playlists publiques."
+                 + (f" Détail : {refus}" if refus else ""))
 
 
 def spotify_lire_collection(kind, nombre=500):
@@ -1862,7 +1877,7 @@ def source_spotify(lien, nombre, bloques, args, notes):
     afficher("Lecture de la playlist Spotify...")
     if lien.startswith("spotify:playlist:"):
         pid = lien.split(":", 2)[2]
-        nom, pistes_api = spotify_lire_playlist(pid)
+        nom, pistes_api = spotify_lire_playlist(pid, notes=notes)
         pistes = [{"title": p["title"], "subtitle": p["artists"]} for p in pistes_api]
     elif lien == "spotify:aimes":
         nom, pistes_api = spotify_lire_collection("aimes")
