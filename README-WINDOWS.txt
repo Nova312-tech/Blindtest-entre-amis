@@ -30,9 +30,10 @@ Le script inclut le programme, les pages du jeu, FFmpeg et ses DLL, ffprobe,
 cloudflared et leurs mentions de licence. Le paquet FFmpeg actuel est GPL v3 ;
 voir THIRD_PARTY_NOTICES.txt et les fichiers installés dans « licenses ».
 
-Au lancement, l'atelier s'ouvre dans le navigateur. Gardez cette application
-ouverte pendant la préparation et la partie ; le bouton « Quitter » de l'atelier
-l'arrête proprement. Si le lancement échoue, une fenêtre indique l'erreur et
+Au lancement, l'atelier s'ouvre dans le navigateur. Le bouton « Quitter » de
+l'atelier arrête l'application ; fermer ses onglets (atelier et écran de jeu)
+l'arrête aussi, 30 secondes plus tard, une fois une fabrication en cours terminée.
+Une nouvelle installation ferme l'application et désinstalle l'ancienne version. Si le lancement échoue, une fenêtre indique l'erreur et
 le détail est conservé dans journal.txt.
 
 Pendant une partie, deux réponses manquées de suite donnent un pouvoir de

@@ -1915,6 +1915,8 @@ def ouvrir_dossier(chemin):
 
 
 SANS_PARTIE = -2                                         # « version » renvoyée tant qu'aucune partie n'est lancée
+SANS_PAGE_MAX = 30         # s après la fermeture de la dernière page (atelier, écran de jeu) : le blind test s'arrête
+PREMIERE_PAGE_MAX = 180    # s laissées au navigateur pour ouvrir la première page au démarrage
 LIBELLES_SOURCE = {"theme": "thème", "playlist": "playlist Deezer", "deezer_playlist": "playlist Deezer (compte)",
                    "spotify": "playlist Spotify", "youtube": "playlist YouTube", "deezer_favoris": "favoris Deezer",
                    "lignes": "liste de titres", "audio_dir": "fichiers audio locaux"}
@@ -1940,6 +1942,10 @@ class Application:
         self.alerte = None
         self.fabrication = Fabrication()
         self.arret = threading.Event()                   # bouton « Quitter » de l'atelier
+        self.raison_arret = "bouton « Quitter » de l'atelier"
+        self.pages_hote = 0                              # atelier et écran de jeu ouverts (attentes en cours)
+        self.derniere_page = time.monotonic() + PREMIERE_PAGE_MAX - SANS_PAGE_MAX
+        self.verrou_pages = threading.Lock()
         self.apercus = {}                                # aperçus de sélection (avant fabrication)
         self.reprise = lire_sauvegarde()                 # partie interrompue la dernière fois ?
         if self.reprise:
@@ -2041,6 +2047,39 @@ class Application:
                                    "Relancez la partie en choisissant « Internet » (il faudra rescanner le QR code).")
                     afficher("\nATTENTION : " + self.alerte)
                     self.fabrication_changee()
+
+    # --- arrêt automatique quand plus aucune page n'est ouverte ---
+    def page_attend(self):
+        """Une page de l'hôte (atelier, écran de jeu) attend des nouvelles : tant qu'elle est ouverte, elle en
+        redemande aussitôt, si bien qu'il y en a presque toujours une en cours."""
+        with self.verrou_pages:
+            self.pages_hote += 1
+
+    def page_servie(self):
+        with self.verrou_pages:
+            self.pages_hote -= 1
+            self.derniere_page = max(self.derniere_page, time.monotonic())
+
+    def doit_s_arreter(self, maintenant):
+        """Atelier et écran de jeu fermés depuis SANS_PAGE_MAX secondes, et aucune fabrication en cours : le blind
+        test ne sert plus à rien. Avant, il tournait en arrière-plan sans fenêtre jusqu'à l'arrêt du PC."""
+        with self.verrou_pages:
+            if self.pages_hote > 0 or self.fabrication.occupee():
+                self.derniere_page = max(self.derniere_page, maintenant)   # fabrication : on attend qu'elle finisse
+                return False
+            return maintenant - self.derniere_page > SANS_PAGE_MAX
+
+    def surveiller_pages(self):
+        avant = time.monotonic()
+        while not self.arret.wait(2):
+            maintenant = time.monotonic()
+            if maintenant - avant > 10:                  # le PC sortait de veille : on laisse les pages revenir
+                with self.verrou_pages:
+                    self.derniere_page = max(self.derniere_page, maintenant)
+            avant = maintenant
+            if self.doit_s_arreter(maintenant):
+                self.raison_arret = "atelier et écran de jeu fermés"
+                self.arret.set()
 
     def fermer(self):
         if self.funnel:
@@ -2624,14 +2663,20 @@ def fabriquer_gestionnaire(app):
                 partie = app.partie
                 if partie is not None:
                     partie.signaler(jeton)                    # ce téléphone est là (présence)
-                if partie is None:
-                    if version == SANS_PARTIE:                # déjà prévenu : on attend qu'une partie soit lancée
-                        with app.changement:
-                            app.changement.wait(25)
-                    partie = app.partie
-                else:
-                    partie.attendre(version, 25)
-                    partie = app.partie                       # remplacée pendant l'attente ?
+                if hote:
+                    app.page_attend()                         # écran de jeu ouvert : le blind test reste lancé
+                try:
+                    if partie is None:
+                        if version == SANS_PARTIE:            # déjà prévenu : on attend qu'une partie soit lancée
+                            with app.changement:
+                                app.changement.wait(25)
+                        partie = app.partie
+                    else:
+                        partie.attendre(version, 25)
+                        partie = app.partie                   # remplacée pendant l'attente ?
+                finally:
+                    if hote:
+                        app.page_servie()
                 if partie is None:
                     return self._json({"partie": app.id, "version": SANS_PARTIE, "phase": "aucune", "moi": None})
                 partie.signaler(jeton)
@@ -2649,7 +2694,11 @@ def fabriquer_gestionnaire(app):
                     version = int(q.get("version", ["-1"])[0])
                 except ValueError:
                     version = -1
-                app.fabrication.attendre(version, 20)
+                app.page_attend()
+                try:
+                    app.fabrication.attendre(version, 20)
+                finally:
+                    app.page_servie()
                 return self._json(app.etat_atelier())
             if u.path == "/atelier/apercu" and self._est_atelier(q):
                 try:
@@ -3062,10 +3111,15 @@ def surveiller_fermeture(app):
 
 
 def atelier_deja_ouvert():
-    """Double-clic alors que le programme tourne déjà : on rouvre simplement sa page."""
+    """Double-clic alors que le programme tourne déjà : on rouvre simplement sa page.
+    On ouvre l'atelier lui-même avec sa clé : un autre blind test sur le même port (version précédente
+    pas encore fermée, copie lancée depuis le code source) répondait aussi, et la page s'ouvrait sur
+    « réservé à ce PC » à chaque relance."""
     try:
         url = (bt.BASE / FICHIER_ATELIER).read_text(encoding="utf-8").strip()
-        with urllib.request.urlopen(f"http://localhost:{urlparse(url).port}/infos", timeout=2):
+        if urlparse(url).hostname != "localhost":
+            return None
+        with urllib.request.urlopen(url, timeout=2):          # 403 si la clé n'est pas la sienne
             return url
     except (OSError, ValueError, TypeError):
         return None
@@ -3073,7 +3127,16 @@ def atelier_deja_ouvert():
 
 class SansBruit:
     """Un téléphone qui ferme la page (écran verrouillé, onglet fermé) coupe la connexion en pleine réponse :
-    sans gravité, mais cela remplissait journal.txt d'erreurs et pouvait cacher une vraie panne."""
+    sans gravité, mais cela remplissait journal.txt d'erreurs et pouvait cacher une vraie panne.
+    Sous Windows, SO_REUSEADDR laisse un 2e programme écouter sur le MÊME port : deux blind tests ouverts
+    se partageaient le port 8000 et chaque demande tombait sur l'un ou l'autre. Le port est donc réservé
+    à ce programme, et une 2e copie prend le port suivant."""
+    allow_reuse_address = os.name != "nt"
+
+    def server_bind(self):
+        if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
 
     def handle_error(self, request, client_address):
         if isinstance(sys.exc_info()[1], (ConnectionAbortedError, ConnectionResetError, BrokenPipeError)):
@@ -3095,8 +3158,23 @@ class ServeurDouble(SansBruit, ThreadingHTTPServer):
         super().server_bind()
 
 
+def port_occupe(port):
+    """Un programme écoute déjà sur ce port (version précédente du blind test, autre logiciel) : Windows laisse
+    parfois s'y installer quand même, et chaque demande irait à l'un ou à l'autre. Un port libre ne répond
+    pas sous Windows (il ne refuse qu'au bout d'une seconde) : 0,2 s suffit à un programme local pour répondre."""
+    for hote in ("127.0.0.1", "::1"):
+        try:
+            with socket.create_connection((hote, port), timeout=0.2):
+                return True
+        except OSError:
+            pass
+    return False
+
+
 def ouvrir_serveur(premier):
     for port in range(premier, premier + 10):
+        if port_occupe(port):
+            continue
         try:
             return ServeurDouble(("::", port), None), port
         except OSError:
@@ -3183,15 +3261,20 @@ def main():
             afficher("=" * 64)
             afficher("  BLIND TEST : la page s'ouvre dans votre navigateur.")
             afficher(f"  Si elle ne s'ouvre pas, copiez cette adresse : {app.url_atelier}")
-            afficher("  Laissez cette fenêtre ouverte (vous pouvez la réduire).")
-            afficher("  Pour tout arrêter : bouton « Quitter » de la page, ou fermez cette fenêtre.")
+            if not getattr(sys, "frozen", False):
+                afficher("  Laissez cette fenêtre ouverte (vous pouvez la réduire).")
+            afficher(f"  Pour tout arrêter : bouton « Quitter » de la page, ou fermez ses onglets "
+                     f"(arrêt au bout de {SANS_PAGE_MAX} s).")
             afficher("=" * 64)
             afficher("Si Windows demande l'autorisation du pare-feu : cochez « Réseaux privés » et autorisez.")
             if not args.sans_navigateur:
                 webbrowser.open(app.url_atelier)
+                # l'application Windows n'a pas de fenêtre : sans cela, fermer les pages la laissait tourner en
+                # arrière-plan (port occupé, ancienne version encore ouverte après une mise à jour...)
+                threading.Thread(target=app.surveiller_pages, daemon=True, name="pages").start()
         while not app.arret.wait(1):
             pass
-        afficher("\nBlind test arrêté (bouton « Quitter » de l'atelier).")
+        afficher(f"\nBlind test arrêté ({app.raison_arret}).")
     except (bt.Erreur, bt.Introuvable) as e:
         message = f"ERREUR : {e}"
         afficher(f"\n{message}")
@@ -3218,8 +3301,21 @@ def main():
         sys.exit(1)
     finally:
         if app:
+            app.fabrication.annuler()                    # « Quitter » pendant une fabrication : elle s'arrête
             app.fermer()
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+        code = 0
+    except SystemExit as e:
+        code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+    # Une fois arrêté, rien ne doit le retenir (téléchargement ou conversion d'une fabrication interrompue) :
+    # le programme se termine vraiment au lieu de rester en arrière-plan.
+    for flux in (sys.stdout, sys.stderr):
+        try:
+            flux.flush()
+        except (AttributeError, OSError, ValueError):
+            pass
+    os._exit(code)

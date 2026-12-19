@@ -48,7 +48,8 @@ Il faut un **PC sous Windows 10 ou 11** ou un **Mac**, relié à Internet.
 ### Sur Windows
 
 1. Sur la page **« Releases »**, téléchargez `Blind-test-v2-FR-Setup.exe` depuis la dernière version.
-2. Double-cliquez sur l’installeur et acceptez l’emplacement proposé.
+2. Double-cliquez sur l’installeur et acceptez l’emplacement proposé. Pour une mise à jour, l’installeur ferme
+   le blind test s’il est ouvert et désinstalle l’ancienne version ; vos blind tests et votre historique sont gardés.
 3. Lancez **Blind test** depuis le menu Démarrer ou le raccourci de bureau.
 
 Le paquet Windows contient Python, FFmpeg, ffprobe, Cloudflared et les pages nécessaires :
@@ -73,8 +74,10 @@ Alternative depuis les sources : téléchargez le ZIP, décompressez-le, puis la
 
 ### Ensuite
 
-Il suffit de **double-cliquer sur « Blind test »** sur le bureau. Une fenêtre s'ouvre
-(laissez-la ouverte, vous pouvez la réduire) et la page de l'**atelier** s'affiche dans votre navigateur.
+Il suffit de **double-cliquer sur « Blind test »** sur le bureau : la page de l'**atelier** s'affiche dans votre
+navigateur. Pour arrêter, bouton **« Quitter »** de l'atelier, ou fermez simplement ses onglets (atelier et écran
+de jeu) : le blind test s'arrête de lui-même 30 secondes plus tard, après la fin d'une fabrication en cours.
+Rien ne reste en arrière-plan.
 
 > **Au premier lancement sur Windows**, Windows demande l'autorisation du pare-feu : cochez **« Réseaux privés »**
 > (et « Réseaux publics » si votre box est en réseau public) puis **« Autoriser »**. Sans cela, les téléphones

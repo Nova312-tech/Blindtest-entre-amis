@@ -256,5 +256,73 @@ class FabricationTests(unittest.TestCase):
             serveur.server_close()
 
 
+class ArretTests(unittest.TestCase):
+    def test_arret_quand_atelier_et_ecran_sont_fermes(self):
+        with patch.object(jeu, "lire_sauvegarde", return_value=None), \
+                patch.object(jeu, "ip_locale", return_value="127.0.0.1"):
+            app = jeu.Application(8000, None)
+        t = time.monotonic()
+        self.assertFalse(app.doit_s_arreter(t))                       # le navigateur a le temps d'ouvrir la page
+        self.assertTrue(app.doit_s_arreter(t + jeu.PREMIERE_PAGE_MAX + 1))
+        app.page_attend()                                             # atelier ouvert : attente longue en cours
+        self.assertFalse(app.doit_s_arreter(t + 1000))
+        app.page_servie()
+        self.assertFalse(app.doit_s_arreter(t + 1000 + jeu.SANS_PAGE_MAX - 1))   # rechargement, changement d'onglet
+        self.assertTrue(app.doit_s_arreter(t + 1000 + jeu.SANS_PAGE_MAX + 1))
+        app.fabrication.tache = {"etat": "en_cours"}                  # onglet fermé pendant une fabrication
+        self.assertFalse(app.doit_s_arreter(t + 2000))
+        app.fabrication.tache["etat"] = "terminee"                    # délai compté depuis la fin de la fabrication
+        self.assertFalse(app.doit_s_arreter(t + 2000 + jeu.SANS_PAGE_MAX - 1))
+        self.assertTrue(app.doit_s_arreter(t + 2000 + jeu.SANS_PAGE_MAX + 1))
+
+    def test_ecran_de_jeu_garde_le_blind_test_ouvert_pas_les_telephones(self):
+        appels = []
+        app = SimpleNamespace(cle_hote="hote", partie=None, id="x", changement=threading.Condition(),
+                              page_attend=lambda: appels.append("attend"), page_servie=lambda: appels.append("servie"))
+        serveur = ThreadingHTTPServer(("127.0.0.1", 0), jeu.fabriquer_gestionnaire(app))
+        fil = threading.Thread(target=serveur.serve_forever)
+        fil.start()
+        try:
+            for requete in ("/etat?jeton=telephone&version=0", "/etat?cle=hote&version=0"):
+                with urllib.request.urlopen(f"http://127.0.0.1:{serveur.server_port}{requete}") as r:
+                    self.assertEqual(json.load(r)["phase"], "aucune")
+        finally:
+            serveur.shutdown()
+            fil.join()
+            serveur.server_close()
+        self.assertEqual(appels, ["attend", "servie"])                 # seul l'écran de jeu compte
+
+
+class DemarrageTests(unittest.TestCase):
+    def test_deux_blind_tests_ne_partagent_pas_le_meme_port(self):
+        premier, port1 = jeu.ouvrir_serveur(8750)
+        try:
+            second, port2 = jeu.ouvrir_serveur(port1)
+            second.server_close()
+        finally:
+            premier.server_close()
+        self.assertNotEqual(port1, port2)
+
+    def test_relance_ne_rouvre_pas_la_page_d_un_autre_blind_test(self):
+        # l'application installée a laissé l'adresse de son atelier ; entre-temps, une autre copie du blind test
+        # (lancée depuis le code source) a pris le même port : sa page refuserait la clé (« réservé à ce PC »)
+        app = SimpleNamespace(cle_atelier="cle-de-l-autre", url_joueur="", id="x")
+        serveur, port = jeu.ouvrir_serveur(8760)
+        serveur.RequestHandlerClass = jeu.fabriquer_gestionnaire(app)
+        fil = threading.Thread(target=serveur.serve_forever)
+        fil.start()
+        try:
+            with tempfile.TemporaryDirectory() as dossier, patch.object(bt, "BASE", Path(dossier)):
+                fichier = Path(dossier) / jeu.FICHIER_ATELIER
+                fichier.write_text(f"http://localhost:{port}/atelier?cle=ancienne-cle", encoding="utf-8")
+                self.assertIsNone(jeu.atelier_deja_ouvert())
+                fichier.write_text(f"http://localhost:{port}/atelier?cle=cle-de-l-autre", encoding="utf-8")
+                self.assertEqual(jeu.atelier_deja_ouvert(), f"http://localhost:{port}/atelier?cle=cle-de-l-autre")
+        finally:
+            serveur.shutdown()
+            fil.join()
+            serveur.server_close()
+
+
 if __name__ == "__main__":
     unittest.main()
