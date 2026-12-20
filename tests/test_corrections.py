@@ -287,6 +287,103 @@ class FabricationTests(unittest.TestCase):
             serveur.server_close()
 
 
+def lot_local(dossier, n=5):
+    """Lot de fichiers locaux avec leurs tags (année, langue, pays) : tout se prépare sans Internet."""
+    lot = [{"artiste": f"A{i}", "titre": f"T{i}", "audio_local": True, "genre": "Pop", "annee": 1980 + i,
+            "langue": "fr", "pays": "FR"} for i in range(n)]
+    lot[0]["audio_leurres"] = [{"artiste": f"R{i}", "titre": f"L{i}", "audio_local": True} for i in range(3)]
+    (Path(dossier) / "lot.json").write_text(json.dumps(lot), encoding="utf-8")
+    return lot
+
+
+class ModeChoisiAvantTests(unittest.TestCase):
+    def test_trouver_l_annee_ne_prepare_aucune_proposition(self):
+        with tempfile.TemporaryDirectory() as temporaire:
+            d = Path(temporaire)
+            lot_local(d)
+            with patch.object(jeu, "preparer_quiz", side_effect=AssertionError("propositions faites pour rien")):
+                partie = jeu.Application.preparer_partie(d, "annee")
+                self.assertEqual([q["annee"] for q in partie["questions"]], [1980, 1981, 1982, 1983, 1984])
+                self.assertEqual(jeu.Application.preparer_partie(d, "annee")["questions"][0]["annee"], 1980)
+            self.assertFalse((d / "quiz.json").exists())
+            self.assertTrue((d / "quiz_donnees.json").exists())
+            self.assertEqual(jeu.modes_prets(d), ["annee"])
+
+    def test_trouver_l_annee_reprend_un_quiz_classique_deja_pret(self):
+        with tempfile.TemporaryDirectory() as temporaire:
+            d = Path(temporaire)
+            lot_local(d)
+            jeu.preparer_quiz(d)
+            with patch.object(jeu, "preparer_quiz", side_effect=AssertionError("propositions refaites")):
+                jeu.Application.preparer_partie(d, "pays")
+            self.assertFalse((d / "quiz_donnees.json").exists())
+            self.assertEqual(jeu.modes_prets(d), ["classique", "progressif", "pays"])
+
+    def test_fabrication_prepare_le_mode_choisi_et_le_retient(self):
+        with tempfile.TemporaryDirectory() as temporaire, patch.object(bt, "BASE", Path(temporaire)), \
+                patch.object(jeu, "lire_sauvegarde", return_value=None), \
+                patch.object(jeu, "ip_locale", return_value="127.0.0.1"):
+            d = Path(temporaire) / "extraits_20s"
+            d.mkdir()
+            source = Path(temporaire) / "musique"
+            source.mkdir()
+
+            def lancer(args):
+                lot_local(d)
+                return {"dossier": d, "nombre": 5, "demandes": 5, "notes": [], "archive": None}
+            app = jeu.Application(8000, None)
+            with patch.object(bt, "lancer", lancer), \
+                    patch.object(jeu, "preparer_quiz", side_effect=AssertionError("propositions faites pour rien")):
+                app.fabriquer({"duree": 20, "nombre": 5, "source": f"local:{source}", "mode": "langue"})
+                for _ in range(100):
+                    if not app.fabrication.occupee():
+                        break
+                    time.sleep(0.05)
+            tache = app.fabrication.tache
+            self.assertEqual(tache["etat"], "termine", tache.get("erreur"))
+            self.assertTrue(tache["resultat"]["quiz"])
+            infos = jeu.infos_lot(d)
+            # la langue se déduit aussi du pays de l'artiste : « Quel pays ? » est prêt du même coup
+            self.assertEqual((infos["mode"], infos["quiz"], infos["prets"]), ("langue", True, ["langue", "pays"]))
+            # l'éditeur montre la donnée que la partie demandera
+            detail = app.lot_detail(jeu.chemin_relatif(d))
+            self.assertEqual(detail["questions"][0]["donnee"], {"libelle": "Langue", "valeur": "Français"})
+            self.assertEqual(detail["questions"][0]["propositions"], [])
+
+    def test_retouche_en_mode_difficile_refait_seulement_la_question(self):
+        with tempfile.TemporaryDirectory() as temporaire:
+            d = Path(temporaire)
+            lot = lot_local(d, 6)
+            avant = jeu.preparer_quiz(d, difficile=True)
+            lot[2]["titre"] = "Titre corrigé"
+            (d / "lot.json").write_text(json.dumps(lot), encoding="utf-8")
+            apres = jeu.actualiser_quiz(d, [3], difficile=True, creer=False)
+            self.assertEqual(apres["questions"][0], avant["questions"][0])
+            self.assertIn("Titre corrigé", json.dumps(apres["questions"][2], ensure_ascii=False))
+            self.assertTrue(jeu.lire_quiz_pret(d, True))
+            self.assertFalse((d / "quiz.json").exists())        # le mode classique n'a rien préparé pour rien
+
+    def test_quiz_perime_efface_au_lieu_d_etre_refait_pour_rien(self):
+        with tempfile.TemporaryDirectory() as temporaire:
+            d = Path(temporaire)
+            lot_local(d)
+            (d / "quiz_difficile.json").write_text(json.dumps({"version": 1, "questions": []}), encoding="utf-8")
+            with patch.object(jeu, "preparer_quiz", side_effect=AssertionError("tout refait")):
+                self.assertIsNone(jeu.actualiser_quiz(d, [1], difficile=True, creer=False))
+            self.assertFalse((d / "quiz_difficile.json").exists())
+
+    def test_retouche_oublie_les_donnees_de_la_question(self):
+        with tempfile.TemporaryDirectory() as temporaire:
+            d = Path(temporaire)
+            lot_local(d)
+            quiz = jeu.preparer_donnees(d)
+            jeu.enrichir_quiz(d, quiz, {"pochette", "annee"})
+            jeu.oublier_donnees(d, [2])
+            qs = jeu.lire_quiz_pret(d, donnees=True)["questions"]
+            self.assertEqual((qs[0]["annee"], "annee" in qs[1]), (1980, False))
+            self.assertNotIn("annee", jeu.modes_prets(d))      # recherchée à nouveau au lancement
+
+
 class ArretTests(unittest.TestCase):
     def test_arret_quand_atelier_et_ecran_sont_fermes(self):
         with patch.object(jeu, "lire_sauvegarde", return_value=None), \

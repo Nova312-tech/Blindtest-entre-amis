@@ -665,24 +665,82 @@ VERSION_QUIZ = 6        # 6 : mode difficile (quiz_difficile.json), titres netto
                         #     au plus une réponse déjà jouée parmi les leurres, dossiers locaux sans élimination
 
 
-def fichier_quiz(dossier, difficile=False):
-    """Le mode difficile a ses propres propositions : il ne remplace pas celles du mode classique."""
-    return Path(dossier) / ("quiz_difficile.json" if difficile else "quiz.json")
+MODES_DONNEES = ("annee", "langue", "pays")   # modes sans les 4 propositions : seule compte une donnée par titre
 
 
-def lire_quiz_pret(dossier, difficile=False, lot=None):
+def fichier_quiz(dossier, difficile=False, donnees=False):
+    """Le mode difficile a ses propres propositions : il ne remplace pas celles du mode classique. Les modes
+    « année », « langue » et « pays » n'ont besoin que des données de chaque titre (quiz_donnees.json)."""
+    return Path(dossier) / ("quiz_difficile.json" if difficile else "quiz_donnees.json" if donnees else "quiz.json")
+
+
+def fichier_du_quiz(dossier, quiz):
+    return fichier_quiz(dossier, quiz.get("difficile"), quiz.get("donnees"))
+
+
+def lire_quiz_pret(dossier, difficile=False, lot=None, donnees=False):
     """Quiz déjà préparé et à jour pour ce lot (même version, mêmes titres), sinon None."""
     try:
         if lot is None:
             lot = json.loads((Path(dossier) / "lot.json").read_text(encoding="utf-8"))
-        quiz = json.loads(fichier_quiz(dossier, difficile).read_text(encoding="utf-8"))
+        quiz = json.loads(fichier_quiz(dossier, difficile, donnees).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     if (isinstance(quiz, dict) and quiz.get("version") == VERSION_QUIZ
             and quiz.get("empreinte") == [empreinte_piste(c) for c in lot]
-            and bool(quiz.get("difficile")) == bool(difficile)):
+            and bool(quiz.get("difficile")) == bool(difficile) and bool(quiz.get("donnees")) == bool(donnees)):
         return quiz
     return None
+
+
+def quiz_du_mode(dossier, mode, lot=None):
+    """Quiz déjà préparé pour jouer dans ce mode, sinon None. « Année », « langue » et « pays » se contentent
+    du quiz classique s'il est déjà là : ses données y sont ajoutées."""
+    if mode in MODES_DONNEES:
+        return lire_quiz_pret(dossier, lot=lot, donnees=True) or lire_quiz_pret(dossier, lot=lot)
+    return lire_quiz_pret(dossier, mode == "difficile", lot)
+
+
+def modes_prets(dossier, lot=None):
+    """Modes où plus rien de long n'est à préparer avant de jouer (propositions, ou données du mode)."""
+    classique = lire_quiz_pret(dossier, lot=lot)
+    donnees = lire_quiz_pret(dossier, lot=lot, donnees=True)
+    prets = ["classique", "progressif"] if classique else []
+    if lire_quiz_pret(dossier, True, lot):
+        prets.append("difficile")
+    prets += [m for m in MODES_DONNEES
+              if any(q and all(m in x for x in q["questions"]) for q in (donnees, classique))]
+    return prets
+
+
+def preparer_donnees(dossier, lot=None):
+    """« Trouver l'année », « Quelle langue ? », « Quel pays ? » n'utilisent pas les 4 propositions du mode
+    classique (1 à 3 min de Deezer et MusicBrainz) : on ne prépare que la liste des questions, que
+    enrichir_quiz complète avec la pochette et la donnée du mode."""
+    if lot is None:
+        lot = json.loads((Path(dossier) / "lot.json").read_text(encoding="utf-8"))
+    quiz = {"version": VERSION_QUIZ, "empreinte": [empreinte_piste(c) for c in lot], "donnees": True,
+            "questions": [{"numero": n, "audio": f"{n:02d}.mp3"} for n in range(1, len(lot) + 1)]}
+    ecrire_quiz(Path(dossier), quiz, [])
+    return quiz
+
+
+def oublier_donnees(dossier, numeros):
+    """Réponse retouchée : son année, sa langue, son pays et sa pochette seront recherchés à nouveau."""
+    fichier = fichier_quiz(dossier, donnees=True)
+    if not fichier.exists():
+        return
+    try:
+        quiz = json.loads(fichier.read_text(encoding="utf-8"))
+        for n in numeros:
+            for cle in ("annee", "annee_deezer", "langue", "pays", "pochette"):
+                quiz["questions"][n - 1].pop(cle, None)
+    except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
+        fichier.unlink(missing_ok=True)
+        return
+    tmp = fichier.with_suffix(".tmp")
+    tmp.write_text(json.dumps(quiz, ensure_ascii=False, indent=1), encoding="utf-8")
+    bt.remplacer_fichier(tmp, fichier)
 
 
 def empreinte_piste(c):
@@ -716,11 +774,11 @@ def faire_question(n, c, r):
 
 
 def ecrire_quiz(dossier, quiz, a_verifier):
-    fichier = fichier_quiz(dossier, quiz.get("difficile"))
+    fichier = fichier_du_quiz(dossier, quiz)
     tmp = fichier.with_suffix(".tmp")
     tmp.write_text(json.dumps(quiz, ensure_ascii=False, indent=1), encoding="utf-8")
     bt.remplacer_fichier(tmp, fichier)
-    if quiz.get("difficile"):                            # la liste « à vérifier » de l'atelier : mode classique
+    if quiz.get("difficile") or quiz.get("donnees"):     # la liste « à vérifier » de l'atelier : mode classique
         return
     verif = dossier / "propositions_a_verifier.txt"
     if a_verifier:
@@ -784,20 +842,25 @@ def preparer_quiz(dossier, regenerer=False, difficile=False):
     return quiz
 
 
-def actualiser_quiz(dossier, numeros):
-    """Après une retouche dans l'éditeur : refait seulement les questions modifiées (même forme qu'avant).
-    Sans quiz utilisable, prépare tout."""
+def actualiser_quiz(dossier, numeros, difficile=False, creer=True):
+    """Après une retouche dans l'éditeur : refait seulement les questions modifiées (même forme qu'avant), dans
+    les propositions du mode classique ou du mode difficile. Sans quiz utilisable : prépare tout (creer), ou
+    efface le quiz périmé, refait seulement si l'on joue dans ce mode."""
     lot = json.loads((dossier / "lot.json").read_text(encoding="utf-8"))
+    fichier = fichier_quiz(dossier, difficile)
     quiz = {}
     try:
-        quiz = json.loads((dossier / "quiz.json").read_text(encoding="utf-8"))
+        quiz = json.loads(fichier.read_text(encoding="utf-8"))
         utilisable = (quiz.get("version") == VERSION_QUIZ and len(quiz.get("questions", [])) == len(lot)
-                      and not quiz.get("difficile"))
+                      and bool(quiz.get("difficile")) == bool(difficile) and not quiz.get("donnees"))
     except (OSError, ValueError, AttributeError):
         utilisable = False
     if not utilisable:
+        if not creer:
+            fichier.unlink(missing_ok=True)
+            return None
         local = bool(lot) and all(c.get("audio_local") for c in lot)
-        return preparer_quiz(dossier, True) if local or all(c.get("id") for c in lot) else None
+        return preparer_quiz(dossier, True, difficile) if local or all(c.get("id") for c in lot) else None
     numeros = sorted({n for n in numeros if 1 <= n <= len(lot)})
     afficher(f"Mise à jour du quizz : question(s) {', '.join(f'{n:02d}' for n in numeros)}...")
     local = bool(lot) and all(c.get("audio_local") for c in lot)
@@ -811,8 +874,8 @@ def actualiser_quiz(dossier, numeros):
         a_verifier = []
     for n in numeros:
         ancienne = quiz["questions"][n - 1]
-        r = (proposer_local(lot[n - 1], lot, leurres, n - 1) if local else
-             proposer(lot[n - 1], lot, res, oeuvres_lot, ancienne.get("forme"), n - 1))
+        r = (proposer_local(lot[n - 1], lot, leurres, n - 1, difficile=difficile) if local else
+             proposer(lot[n - 1], lot, res, oeuvres_lot, ancienne.get("forme"), n - 1, difficile=difficile))
         question, remarque = faire_question(n, lot[n - 1], r)
         quiz["questions"][n - 1] = question
         if remarque:
@@ -965,8 +1028,8 @@ def artiste_et_titre(c):
 
 def enrichir_quiz(dossier, quiz, besoins):
     """Ajoute aux questions ce dont la partie a besoin : la pochette (toujours), et selon le mode l'année de sortie,
-    le pays de l'artiste ou la langue. Gardé dans quiz.json (ou quiz_difficile.json) : la deuxième fois, c'est
-    immédiat."""
+    le pays de l'artiste ou la langue. Gardé dans le fichier du quiz (quiz.json, quiz_difficile.json ou
+    quiz_donnees.json) : la deuxième fois, c'est immédiat."""
     lot = json.loads((dossier / "lot.json").read_text(encoding="utf-8"))
     qs = quiz["questions"]
     change = False
@@ -1048,7 +1111,7 @@ def enrichir_quiz(dossier, quiz, besoins):
             q["langue"] = lt
         change = True
     if change:
-        fichier = fichier_quiz(dossier, quiz.get("difficile"))
+        fichier = fichier_du_quiz(dossier, quiz)
         tmp = fichier.with_suffix(".tmp")
         tmp.write_text(json.dumps(quiz, ensure_ascii=False, indent=1), encoding="utf-8")
         bt.remplacer_fichier(tmp, fichier)
@@ -1843,13 +1906,14 @@ def infos_lot(d):
     date = re.search(r"Blind test du (\S+ \S+)", reponses)
     m = re.match(r"(?:thème|playlist(?: \w+)*|liste|dossier audio|favoris(?: \w+)*) « (.+?) »", source)
     nom = meta.get("nom") or (m.group(1) if m else (source.split(" (")[0] or d.name))
-    quiz_pret = bool(lire_quiz_pret(d, lot=lot))
+    mode = meta.get("mode") if meta.get("mode") in MODES else "classique"   # choisi à la fabrication
+    prets = [] if meta.get("quiz_a_actualiser") else modes_prets(d, lot)
     a_verifier = lire_texte(d / "propositions_a_verifier.txt")
     video = next(d.glob("*.mp4"), None)
     categorie = "archive" if d.parent.name == "archives" else ("essai" if d.name.startswith("essai_") else "actuel")
     return {"id": chemin_relatif(d), "dossier": d.name, "categorie": categorie, "nom": nom, "source": source,
             "date": date.group(1) if date else "", "nombre": len(lot), "duree": duree_lot(d),
-            "video": video.name if video else None, "quiz": quiz_pret and not meta.get("quiz_a_actualiser"),
+            "video": video.name if video else None, "mode": mode, "quiz": mode in prets, "prets": prets,
             "video_perimee": bool(video and meta.get("video_perimee")),
             "a_verifier": len(re.findall(r"^\d+\.", a_verifier, re.M)),
             "problemes": (d / "problemes.txt").exists(), "modifie": (d / "lot.json").stat().st_mtime}
@@ -2180,6 +2244,7 @@ class Application:
             raise bt.Erreur(f"La durée doit être comprise entre {bt.DUREE_MIN} et {bt.DUREE_MAX} secondes.")
         if not 1 <= nombre <= 200:
             raise bt.Erreur("Le nombre d'extraits doit être compris entre 1 et 200.")
+        mode = r.get("mode") if r.get("mode") in MODES else "classique"
         ap = self.apercus.get(str(r.get("apercu") or "")) if r.get("apercu") else None
         if r.get("apercu") and not ap:
             raise bt.Erreur("Cet aperçu n'existe plus : refaites-le.")
@@ -2223,18 +2288,25 @@ class Application:
         def tache():
             res = bt.lancer(args)
             afficher("")
+            ecrire_meta(res["dossier"], mode=mode)
+            # le quiz est préparé pour le mode choisi, et seulement pour lui : la partie démarre tout de suite
+            pret = True
             try:
-                preparer_quiz(res["dossier"])
+                self.preparer_partie(res["dossier"], mode)
+                afficher(f"Quizz prêt pour le mode « {MODES[mode][0]} ».")
             except bt.Annule:
                 raise bt.Annule("Le blind test est bien fabriqué, mais le quizz n'est pas préparé : il le sera "
-                                "au moment de jouer (1 à 3 min).")
-            a_verifier = infos_lot(res["dossier"])["a_verifier"]
+                                "au moment de jouer.")
+            except bt.Erreur as e:                       # ex. trop peu d'années sûres pour « Trouver l'année »
+                afficher(f"Attention : {e}")
+                pret = False
+            infos = infos_lot(res["dossier"])
             return {"lot": chemin_relatif(res["dossier"]), "nombre": res["nombre"], "demandes": res["demandes"],
                     "notes": len(res["notes"]), "archive": res["archive"].name if res["archive"] else None,
-                    "quiz": True,
-                    "a_verifier": a_verifier}
+                    "quiz": pret and infos["quiz"], "mode": MODES[mode][0], "a_verifier": infos["a_verifier"]}
 
-        return self.lancer_tache(f"Fabrication : {nombre} extraits de {duree} s ({libelle})", tache)
+        return self.lancer_tache(f"Fabrication : {nombre} extraits de {duree} s ({libelle}, mode {MODES[mode][0]})",
+                                 tache)
 
     # --- éditeur de réponses ---
     @staticmethod
@@ -2256,16 +2328,24 @@ class Application:
                 if m and not (f == "problemes.txt" and int(m.group(1)) in corrigees):
                     alertes.setdefault(int(m.group(1)), []).append(ligne.split(" : ", 1)[-1] if f.startswith("prop")
                                                                    else ligne)
-        quiz = lire_quiz_pret(d, lot=lot) or {}
+        mode = lire_meta(d).get("mode") if lire_meta(d).get("mode") in MODES else "classique"
+        quiz = quiz_du_mode(d, mode, lot) or {}
         qs = quiz.get("questions") or []
         questions = []
         for n, c in enumerate(lot, 1):
             q = qs[n - 1] if len(qs) == len(lot) else {}
-            # les 4 propositions du quizz (mode classique), pour les relire et en demander d'autres
-            props = [{"texte": " — ".join(x for x in (ch.get("titre"), ch.get("artiste")) if x), "bonne": i == q.get("bonne")}
-                     for i, ch in enumerate(q.get("choix") or [])]
+            # ce que la partie montrera dans le mode du blind test : les 4 propositions (classique, difficile...),
+            # pour les relire et en demander d'autres, ou la donnée à trouver (année, langue, pays)
+            props, donnee = [], None
+            if mode in MODES_DONNEES:
+                if q.get(mode):
+                    donnee = {"libelle": {"annee": "Année", "langue": "Langue", "pays": "Pays"}[mode],
+                              "valeur": str(q[mode]) if mode == "annee" else nom_valeur(mode, q[mode])}
+            else:
+                props = [{"texte": " — ".join(x for x in (ch.get("titre"), ch.get("artiste")) if x),
+                          "bonne": i == q.get("bonne")} for i, ch in enumerate(q.get("choix") or [])]
             questions.append(dict(self.champs_affiches(c), n=n, texte=bt.texte_reponse(c), alertes=alertes.get(n, []),
-                                  propositions=props, consigne=q.get("consigne")))
+                                  propositions=props, consigne=q.get("consigne"), donnee=donnee))
         return dict(infos_lot(d), questions=questions, mode_oeuvre=any(c.get("oeuvre") for c in lot),
                     en_jeu=bool(self.partie and self.partie.phase not in ("fin", "remplacee")
                                 and not (self.partie.phase == "attente" and self.partie.idx < 0)
@@ -2285,9 +2365,10 @@ class Application:
         quand = time.time()
         attente.update({str(n): quand for n in numeros})
         ecrire_meta(d, video_perimee=bool(next(d.glob("*.mp4"), None)) or meta.get("video_perimee"),
-                    quiz_a_actualiser=attente if (d / "quiz.json").exists() else None,
+                    quiz_a_actualiser=attente if (fichier_quiz(d).exists() or fichier_quiz(d, True).exists())
+                    else None,
                     corrigees=sorted(set(meta.get("corrigees") or []) | set(numeros)))
-        fichier_quiz(d, True).unlink(missing_ok=True)    # mode difficile : refait au prochain lancement
+        oublier_donnees(d, numeros)                      # année, langue, pays : recherchés à nouveau au lancement
         self.fabrication_changee()
 
     def actualiser_quiz_lot(self, d):
@@ -2298,7 +2379,11 @@ class Application:
             attente = self.quiz_en_attente(d)
             if not attente:
                 break
-            actualiser_quiz(d, [int(n) for n in attente])
+            # propositions classiques et difficiles déjà préparées : seules les questions retouchées sont refaites
+            # (un quiz périmé est effacé, et refait seulement si l'on joue dans son mode)
+            for difficile in (False, True):
+                if fichier_quiz(d, difficile).exists():
+                    actualiser_quiz(d, [int(n) for n in attente], difficile, creer=False)
             fait = True
             reste = {n: t for n, t in self.quiz_en_attente(d).items() if attente.get(n) != t}
             ecrire_meta(d, quiz_a_actualiser=reste or None)
@@ -2339,7 +2424,7 @@ class Application:
         if changes:
             bt.reecrire_reponses(d, lot)
             self.apres_retouche(d, changes)
-            if (d / "quiz.json").exists() and not self.fabrication.occupee():
+            if self.quiz_en_attente(d) and not self.fabrication.occupee():
                 self.lancer_tache(f"Mise à jour du quizz ({len(changes)} question(s))", lambda: self.actualiser_quiz_lot(d))
         return {"modifiees": changes}
 
@@ -2355,9 +2440,10 @@ class Application:
         if not 1 <= n <= len(lot):
             raise bt.Erreur("Question introuvable.")
 
+        difficile = lire_meta(d).get("mode") == "difficile"   # les propositions que montre l'éditeur
+
         def tache():
-            actualiser_quiz(d, [n])
-            fichier_quiz(d, True).unlink(missing_ok=True)
+            actualiser_quiz(d, [n], difficile)
             self.rafraichir_partie(d)
             self.fabrication_changee()
             return {"lot": chemin_relatif(d), "question": n}
@@ -2378,7 +2464,7 @@ class Application:
             cand = bt.piste_vers_dict(piste)
             nouveau = bt.remplacer_extrait(d, n, cand, duree_lot(d), oeuvre)
             self.apres_retouche(d, [n])
-            if (d / "quiz.json").exists():
+            if self.quiz_en_attente(d):
                 self.actualiser_quiz_lot(d)
             return {"lot": chemin_relatif(d), "remplace": n, "texte": bt.texte_reponse(nouveau)}
 
@@ -2422,9 +2508,13 @@ class Application:
 
     @staticmethod
     def preparer_partie(dossier, mode, nouveaux=False):
-        """Quiz prêt + données du mode (pochettes, années, pays, langues) -> questions de la partie."""
-        quiz = preparer_quiz(dossier, nouveaux, difficile=(mode == "difficile"))
-        enrichir_quiz(dossier, quiz, {"pochette"} | ({mode} if mode in ("annee", "langue", "pays") else set()))
+        """Quiz prêt + données du mode (pochettes, années, pays, langues) -> questions de la partie. « Année »,
+        « langue » et « pays » ne préparent jamais les 4 propositions, qu'ils n'utilisent pas."""
+        if mode in MODES_DONNEES:
+            quiz = quiz_du_mode(dossier, mode) or preparer_donnees(dossier)
+        else:
+            quiz = preparer_quiz(dossier, nouveaux, difficile=(mode == "difficile"))
+        enrichir_quiz(dossier, quiz, {"pochette"} | ({mode} if mode in MODES_DONNEES else set()))
         questions = questions_du_mode(quiz, dossier, mode)
         ecartees = len(quiz["questions"]) - len(questions)
         if len(questions) < 3:
@@ -2495,11 +2585,11 @@ class Application:
         if self.fabrication.lancer(f"Préparation de la partie ({infos_lot(dossier)['nom']})", tache):
             return {"tache": True}
         # pendant une fabrication : possible seulement si tout est déjà prêt (quiz, pochettes, données du mode)
-        immediat = (not nouveaux and infos_lot(dossier)["quiz"]
+        immediat = ((reprise or (not nouveaux and not self.quiz_en_attente(dossier)))
                     and (not internet or (self.internet_actif() and self._url_tunnel)))
         if immediat and not reprise:
-            quiz_fichier = lire_quiz_pret(dossier, mode == "difficile")
-            cles = {"pochette"} | ({mode} if mode in ("annee", "langue", "pays") else set())
+            quiz_fichier = quiz_du_mode(dossier, mode)
+            cles = {"pochette"} | ({mode} if mode in MODES_DONNEES else set())
             immediat = bool(quiz_fichier) and all(k in q for q in quiz_fichier["questions"] for k in cles)
         if not immediat:
             raise bt.Erreur("Une fabrication est en cours : ce blind test demande une préparation (quizz, pochettes, "
@@ -2552,7 +2642,8 @@ class Application:
                 "duree_min": bt.DUREE_MIN, "duree_max": bt.DUREE_MAX, "preview": bt.DUREE_PREVIEW,
                 "duree_reponse": bt.DUREE_REPONSE, "adresse_fixe": adresse_tailscale(),
                 "debut_max_local": bt.DEBUT_MAX_LOCAL, "leurres_locaux": bt.LEURRES_LOCAUX_MIN,
-                "modes": [{"id": k, "nom": v[0], "aide": v[1]} for k, v in MODES.items()],
+                "modes": [{"id": k, "nom": v[0], "aide": v[1], "propositions": k not in MODES_DONNEES}
+                          for k, v in MODES.items()],
                 "cloudflared": bool(adresse_tailscale() or trouver_cloudflared())}
 
 

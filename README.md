@@ -120,7 +120,11 @@ Dans l'atelier :
    developers.deezer.com (Deezer n'en accepte pas toujours de nouvelles).
    Cette intégration utilise la redirection locale `http://127.0.0.1:8765/callback`,
    ne demande aucun mot de passe ni Client secret et conserve les jetons hors du dépôt.
-3. **Voir la sélection** : vous écoutez les titres retenus, vous retirez ceux qui ne vous plaisent pas,
+3. **Mode de jeu** (sous le nombre d'extraits) : classique, difficile, année, langue… Les réponses sont
+   préparées pour ce mode seulement, pendant la fabrication : le jour J, la partie démarre tout de suite.
+   « Trouver l'année », « Quelle langue ? » et « Quel pays ? » ne préparent pas de propositions, dont ils
+   n'ont pas besoin. Un autre mode reste possible au moment de jouer (préparation en plus).
+4. **Voir la sélection** : vous écoutez les titres retenus, vous retirez ceux qui ne vous plaisent pas,
    puis **« Fabriquer avec cette sélection »**. Comptez quelques minutes.
 
 Vos blind tests apparaissent dans **« Mes blind tests »**. Un nouveau blind test de la même durée remplace
@@ -179,6 +183,8 @@ l'actuel, qui est rangé dans les **archives** (toujours jouable). Le **mode ess
 | **Trouver l'année** | chacun propose une année de sortie avec un curseur ; plus on est proche, plus on marque |
 | **Quelle langue ?** | dans quelle langue la chanson est-elle chantée ? (idéal avec [`exemples/Langues du monde`](exemples)) |
 | **Quel pays ?** | de quel pays vient l'artiste ? |
+
+Le mode se choisit dès la fabrication (voir plus haut) ; la fenêtre « Jouer » le reprend, et permet d'en changer.
 
 Le mode **équipes** (2 à 4) fonctionne avec tous les modes : chacun choisit son équipe sur son téléphone.
 À chaque question, une équipe gagne la moyenne des points de ses joueurs présents : un joueur qui arrive en

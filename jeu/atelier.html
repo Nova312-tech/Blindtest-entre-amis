@@ -279,6 +279,11 @@
             <input type="number" id="nombre" min="1" max="200" step="1">
           </div>
         </div>
+        <div class="champ">
+          <label for="modeFab">Mode de jeu</label>
+          <select id="modeFab"></select>
+          <div class="aide" id="aideModeFab"></div>
+        </div>
 
         <details class="avance">
           <summary>Options avancées</summary>
@@ -608,6 +613,14 @@ function initForm() {
   $("dureeLibre").min = E.duree_min; $("dureeLibre").max = E.duree_max;
   $("dureeLibre").oninput = () => choisirDuree(+$("dureeLibre").value || null, "autre");
   choisirDuree(E.formats[0].duree, String(E.formats[0].duree));
+  $("modeFab").innerHTML = E.modes.map((m) => `<option value="${esc(m.id)}">${esc(m.nom)}</option>`).join("");
+  $("modeFab").onchange = aideModeFab;
+  aideModeFab();
+}
+function aideModeFab() {
+  const m = E.modes.find((x) => x.id === $("modeFab").value) || E.modes[0];
+  $("aideModeFab").textContent = `${m.aide}. Les réponses sont préparées pour ce mode seulement, pendant la fabrication : `
+    + "la partie démarre ensuite tout de suite. Un autre mode reste possible au moment de jouer (préparation en plus).";
 }
 function choisirDuree(d, puce) {
   for (const b of $("durees").querySelectorAll("button")) b.setAttribute("aria-pressed", b.dataset.d === puce);
@@ -710,7 +723,7 @@ function valeursForm() {
   if (!(nombre >= 1 && nombre <= 200)) throw new Error("Le nombre d'extraits doit être compris entre 1 et 200.");
   return { duree, nombre, source: local ? `local:${dossier}` : $("source").value,
     debut: $("blocDebut").hidden ? 0 : +$("debut").value || 0, oeuvre: $("oeuvre").value,
-    melanger: !$("blocMelanger").hidden && $("melanger").checked, essai: $("essai").checked };
+    melanger: !$("blocMelanger").hidden && $("melanger").checked, essai: $("essai").checked, mode: $("modeFab").value };
 }
 async function envoyer(chemin, corps) {
   errForm("");
@@ -817,7 +830,7 @@ function bilan(t) {
   }
   const lot = E.lots.find((l) => l.id === r.lot);
   let h = `<div class="bilan ok"><b>${r.nombre} extraits prêts</b>${r.nombre < r.demandes ? ` <span style="color:#ffd77a">(sur ${r.demandes} demandés : pas assez de titres disponibles)</span>` : ""}`;
-  h += `<div>Durée : ${duree_txt((t.fin || 0) - t.debut)}${r.quiz ? " · quizz prêt" : ""}</div>`;
+  h += `<div>Durée : ${duree_txt((t.fin || 0) - t.debut)}${r.quiz ? " · quizz prêt" + (r.mode ? ` (${esc(r.mode)})` : "") : ""}</div>`;
   if (r.archive) h += `<div class="aide">L'ancien blind test a été rangé dans les archives (« ${esc(r.archive)} »).</div>`;
   if (r.a_verifier) h += `<div style="color:#ffd77a">${r.a_verifier} question(s) du quizz à vérifier.</div>`;
   if (r.notes) h += `<div style="color:#ffd77a">${r.notes} remarque(s) dans les problèmes signalés.</div>`;
@@ -883,7 +896,8 @@ function boutonsFichiers(l) {
 function ligneLot(l) {
   const enJeu = E.partie && E.partie.lot === l.id;
   const badges = [
-    l.quiz ? `<span class="badge vert">Quizz prêt</span>` : `<span class="badge gris">Quizz à préparer</span>`,
+    (l.quiz ? `<span class="badge vert">Quizz prêt` : `<span class="badge gris">Quizz à préparer`)
+      + (l.mode && l.mode !== "classique" ? ` · ${esc((E.modes.find((m) => m.id === l.mode) || {}).nom || l.mode)}` : "") + `</span>`,
     l.a_verifier ? `<span class="badge jaune">${l.a_verifier} à vérifier</span>` : "",
     enJeu ? `<span class="badge cyan">En jeu</span>` : "",
   ].join("");
@@ -945,10 +959,12 @@ function ouvrirJouer(lot, reprise = false) {
   $("jouerNom").textContent = reprise
     ? `${l.nom} — reprise à la question ${E.reprise.suite + 1} / ${l.nombre}, scores conservés. Les téléphones se reconnectent seuls (en Wi-Fi ; par Internet, il faudra rescanner le QR code).`
     : `${l.nom} — ${l.nombre} questions de ${l.duree} s`;
-  $("nouveauxChoix").closest("label").hidden = reprise;
   $("blocMode").hidden = reprise;                    // une partie reprise garde son mode et ses équipes
   if (!$("modes").children.length) $("modes").innerHTML = E.modes.map((m, i) => `<label><input type="radio" name="mode" value="${esc(m.id)}" ${i ? "" : "checked"}>
     <span>${esc(m.nom)}<small>${esc(m.aide)}</small></span></label>`).join("");
+  // le mode choisi à la fabrication : son quizz est déjà prêt
+  const radioMode = document.querySelector(`#modes input[value="${l.mode || "classique"}"]`);
+  if (radioMode) radioMode.checked = true;
   const p = E.partie, avertir = [];
   // une partie avec des joueurs : la suivante peut garder leurs scores (soirée en plusieurs manches)
   $("blocCumuler").hidden = reprise || !(p && p.joueurs > 0 && p.phase !== "attente");
@@ -968,9 +984,20 @@ function ouvrirJouer(lot, reprise = false) {
       : (E.internet ? "Accès Internet déjà ouvert : rien à rescanner." : "Ouvre un accès Internet temporaire (jusqu'à 1 min de préparation).");
   document.querySelector(`#formJouer input[value="${E.internet ? "internet" : "wifi"}"]`).checked = true;
   $("nouveauxChoix").checked = false;
-  $("jouerOk").textContent = reprise ? "Reprendre" : l.quiz ? "Lancer la partie" : "Préparer le quizz et lancer";
+  majJouerMode();
   $("dJouer").showModal();
 }
+// un autre mode que celui de la fabrication : son quizz est à préparer (1 à 3 min pour des propositions)
+function majJouerMode() {
+  const l = E.lots.find((x) => x.id === lotAJouer);
+  const mode = (document.querySelector('#modes input[name="mode"]:checked') || {}).value || "classique";
+  const m = E.modes.find((x) => x.id === mode) || {};
+  $("nouveauxChoix").closest("label").hidden = repriseAJouer || !m.propositions;   // année, langue, pays : sans propositions
+  if (!m.propositions) $("nouveauxChoix").checked = false;
+  $("jouerOk").textContent = repriseAJouer ? "Reprendre"
+    : l && (l.prets || []).includes(mode) ? "Lancer la partie" : "Préparer le quizz et lancer";
+}
+$("modes").addEventListener("change", majJouerMode);
 $("dJouer").addEventListener("close", async () => {
   if ($("dJouer").returnValue !== "ok" || !lotAJouer) return;
   const internet = document.querySelector('#formJouer input[name="connexion"]:checked').value === "internet";
@@ -1077,7 +1104,7 @@ function rendreApercu() {
     $("apErreur").textContent = "";
     try {
       await poster("/atelier/fabriquer", { apercu: AP.id, retirer: [...apRetires],
-        oeuvre: $("oeuvre").value, essai: $("essai").checked, duree: AP.duree, nombre: AP.nombre,
+        oeuvre: $("oeuvre").value, essai: $("essai").checked, duree: AP.duree, nombre: AP.nombre, mode: $("modeFab").value,
         debut: $("blocDebut").hidden ? 0 : +$("debut").value || 0 });
       $("sonApercu").pause();
       $("secApercu").hidden = true;
@@ -1112,6 +1139,8 @@ async function chargerEditeur(lot, garderMessage) {
       ${q.propositions && q.propositions.length ? `<div class="edProps"><span class="petitgris">${q.consigne ? esc(q.consigne) + " · " : ""}Propositions :</span>
         ${q.propositions.map((x) => `<span class="${x.bonne ? "bonne" : ""}">${esc(x.texte)}</span>`).join("")}
         <button class="bouton discret petit" type="button" data-props="${q.n}" ${d.en_jeu ? "disabled" : ""} title="Tirer d'autres fausses propositions pour cette question">Nouvelles propositions</button></div>` : ""}
+      ${q.donnee ? `<div class="edProps"><span class="petitgris">${esc(q.donnee.libelle)} à trouver :</span>
+        <span class="bonne">${esc(q.donnee.valeur)}</span></div>` : ""}
     </div>`).join("");
   for (const ligne of $("edListe").querySelectorAll(".edLigne")) {
     const q = d.questions[+ligne.dataset.n - 1];

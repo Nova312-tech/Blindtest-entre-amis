@@ -2171,7 +2171,7 @@ def est_fichier_lot(nom):
     # à côté d'extraits qui ne lui correspondent plus
     return (bool(re.fullmatch(r"\d+\.mp3", nom))
             or nom in ("reponses.txt", "problemes.txt", "lot.json", "quiz.json", "quiz_difficile.json",
-                       "propositions_a_verifier.txt", "atelier.json")
+                       "quiz_donnees.json", "propositions_a_verifier.txt", "atelier.json")
             or nom.lower().endswith(".mp4"))
 
 
