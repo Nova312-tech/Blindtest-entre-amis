@@ -1,5 +1,15 @@
 # Nouveautés
 
+## Version 2.4.0
+
+- **Mode de jeu choisi dès la fabrication** : nouveau champ « Mode de jeu » sous le nombre d'extraits. Les
+  réponses sont préparées pour ce mode seulement : le jour J, la partie démarre tout de suite, et la fenêtre
+  « Jouer » reprend ce mode (un autre reste possible, avec une préparation en plus).
+- **Année, langue, pays sans propositions inutiles** : ces modes ne préparent plus les 4 propositions du mode
+  classique, dont ils ne se servent pas (1 à 3 minutes de gagnées), ni à la fabrication ni au lancement.
+- **Corrections de réponses** : en mode Difficile, seule la question corrigée est refaite ; en mode année,
+  langue ou pays, l'éditeur montre ce que les joueurs devront trouver.
+
 ## Version 2.3.2
 
 - **Playlists Spotify du compte de nouveau lisibles** : depuis le changement de Spotify de février 2026, le
