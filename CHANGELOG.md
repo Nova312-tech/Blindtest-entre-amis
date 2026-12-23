@@ -1,5 +1,43 @@
 # Nouveautés
 
+## Version 2.4.1
+
+- **Plus de fenêtres noires sous Windows** : pendant une fabrication, l'application ouvrait une fenêtre noire à
+  chaque passage de ffmpeg (environ 5 par titre). Un ffmpeg bloqué est maintenant arrêté au lieu de bloquer toute
+  la fabrication, et « Annuler » arrête aussi le montage vidéo en cours.
+- **Extraits muets ou tronqués refusés** : un extrait silencieux, à moitié silencieux ou plus court que prévu
+  (fichier MP3 tronqué) est remplacé par un autre titre. Dans un morceau local, un long silence au début est sauté.
+  Un fichier abîmé est expliqué en clair dans problemes.txt.
+- **Sources peu variées** : un dossier d'un seul artiste, un album ou une playlist peu variée donne le nombre
+  d'extraits demandé (avant : parfois une seule question), et problemes.txt signale les artistes au-delà de la
+  limite. La limite compte l'artiste principal (« Calvin Harris & Dua Lipa » compte pour Calvin Harris), et deux
+  titres du même artiste ne se suivent plus, quelle que soit la source.
+- **Listes de titres, playlists Spotify et YouTube** : un titre introuvable n'est plus remplacé par un morceau sans
+  rapport. Quand Deezer ne trouve qu'une reprise ou un autre titre de l'artiste, la réponse annonce ce qu'on entend
+  vraiment. « AC/DC », « Earth, Wind & Fire » ou « Tyler, The Creator » ne sont plus coupés, et les artistes écrits
+  en cyrillique, grec, chinois, japonais ou coréen sont reconnus.
+- **Favoris** : les favoris Deezer sont tirés au sort parmi tous les favoris, en tenant compte de l'historique
+  (avant : toujours les plus récents). Les titres aimés, récents et recommandés de Spotify sont mélangés.
+- **Dossier audio local** : « 01 - Titre » ne donne plus la réponse « Artiste inconnu - 01 - Titre », un fichier
+  refusé n'apparaît plus parmi les fausses propositions, et l'interprète d'une musique de film est affiché.
+- **Vidéo** : les titres longs sont raccourcis avec « … » au lieu de sortir de l'image, les titres chinois,
+  japonais et coréens s'affichent (avant : des carrés vides), et un dossier avec une apostrophe (« O'Neil »)
+  n'empêche plus la vidéo.
+- **Mode année** : quand MusicBrainz ne répond pas, plus de date de réédition à la place de l'année (Thriller :
+  2008) ; ces titres sont recherchés de nouveau au lancement suivant, avec un message clair.
+- **Blind tests protégés** : une fabrication de moins de 3 extraits ne remplace plus l'ancien blind test. Une
+  installation interrompue (PC éteint, programme coupé) remet l'ancien blind test au lieu de l'effacer. Remplacer
+  une question garde la vidéo (à refaire) et n'est fait qu'en entier. Pendant qu'une tâche modifie un blind test,
+  l'éditeur n'y enregistre rien et aucune partie ne démarre dessus ; une correction ne peut plus viser un morceau
+  remplacé entre-temps.
+- **Pendant la partie** : un téléphone ne reçoit plus le code secret des autres joueurs. Si le téléphone de
+  l'animateur s'éteint, le joueur arrivé ensuite prend la main. Les joueurs absents ne comptent plus dans les taux
+  de réussite, et leurs questions manquées ne leur font plus gagner de pouvoir. Par Internet, les codes faux sont
+  comptés téléphone par téléphone (avant : 10 erreurs bloquaient toute la salle une minute). Deux blind tests
+  locaux de même longueur ne se confondent plus à la reprise d'une partie.
+- **Atelier** : une connexion Spotify ou Deezer échouée est expliquée dans l'atelier, et les clés d'accès sont
+  masquées dans journal.txt.
+
 ## Version 2.4.0
 
 - **Mode de jeu choisi dès la fabrication** : nouveau champ « Mode de jeu » sous le nombre d'extraits. Les
