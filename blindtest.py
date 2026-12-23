@@ -23,7 +23,7 @@ Le même moteur sert à la page web (python jeu.py) : voir reglages() et lancer(
 
 Options utiles :
   --essai            génère les extraits dans essai_10s / essai_20s / essai_30s,
-                     sans toucher au dossier du montage ni à l'historique
+                     sans toucher aux dossiers extraits_... ni à l'historique
   --melanger         mode liste : mélange l'ordre des titres
   --debut 5          décalage de départ dans l'extrait Deezer (options 1 et 2),
                      ou dans le morceau pour un dossier audio local (jusqu'à 120 s)
@@ -38,6 +38,7 @@ Prérequis : Python 3.8+ et ffmpeg / ffprobe (dans le PATH ou à côté du scrip
 import argparse
 import base64
 import hashlib
+import html
 import json
 import math
 import os
@@ -133,6 +134,62 @@ def remplacer_fichier(source, cible, essais=8):
             time.sleep(0.15 * (essai + 1))
 
 
+# Application Windows sans console (PyInstaller --windowed) : sans ce drapeau, chaque appel à ffmpeg ou ffprobe
+# ouvrait une fenêtre noire (environ 5 par titre). Sans effet sur Mac.
+SANS_FENETRE = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+
+
+def executer(commande, delai=None, annulable=False, **options):
+    """subprocess.run sans fenêtre de console, avec un délai maximal (un ffmpeg bloqué ne bloque plus toute la
+    fabrication). `annulable` : le bouton « Annuler » arrête aussi le programme en cours (montage vidéo)."""
+    options.setdefault("capture_output", True)
+    if SANS_FENETRE:
+        options.setdefault("creationflags", SANS_FENETRE)
+    nom = Path(str(commande[0])).stem
+    if not annulable:
+        try:
+            return subprocess.run(commande, timeout=delai, **options)
+        except subprocess.TimeoutExpired:
+            raise Erreur(f"{nom} ne répond plus (arrêté au bout de {delai} s).")
+    options.pop("capture_output")
+    texte = {k: options.pop(k) for k in ("text", "encoding", "errors") if k in options}
+    with subprocess.Popen(commande, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **texte, **options) as proc:
+        sorties = {}
+
+        def lire(flux, cle):
+            sorties[cle] = flux.read()
+
+        fils = [threading.Thread(target=lire, args=(proc.stdout, "out"), daemon=True),
+                threading.Thread(target=lire, args=(proc.stderr, "err"), daemon=True)]
+        for f in fils:
+            f.start()
+        debut = time.monotonic()
+        while proc.poll() is None:
+            if ANNULATION.is_set() or (delai and time.monotonic() - debut > delai):
+                proc.kill()
+                proc.wait()
+                if ANNULATION.is_set():
+                    raise Annule("Arrêté à votre demande.")
+                raise Erreur(f"{nom} ne répond plus (arrêté au bout de {delai} s).")
+            time.sleep(0.2)
+        for f in fils:
+            f.join()
+    return subprocess.CompletedProcess(commande, proc.returncode, sorties.get("out"), sorties.get("err"))
+
+
+# dernière connexion Deezer / Spotify échouée : affichée dans l'atelier (avant, l'erreur restait dans la fenêtre
+# d'autorisation du navigateur, et l'atelier disait seulement « Cliquez sur Se connecter »)
+ERREURS_CONNEXION = {"spotify": None, "deezer": None}
+
+
+def page_connexion(service, message, detail=None):
+    """Page affichée dans le navigateur à la fin d'une autorisation (le détail vient de l'extérieur : échappé)."""
+    if detail:
+        message += " Détail : " + str(detail)[:300]
+    return (f"<!doctype html><meta charset=\"utf-8\"><title>{service}</title>"
+            f"<p style=\"font:18px sans-serif\">{html.escape(message)}</p>").encode("utf-8")
+
+
 def spotify_config():
     try:
         data = json.loads(FICHIER_SPOTIFY.read_text(encoding="utf-8"))
@@ -160,6 +217,7 @@ def spotify_etat():
         "configure": bool(client_id),
         "connecte": bool(config.get("tokens")),
         "redirect": SPOTIFY_REDIRECT,
+        "erreur": None if config.get("tokens") else ERREURS_CONNEXION.get("spotify"),
     }
 
 
@@ -203,6 +261,7 @@ def deezer_etat():
         "configure": bool(config.get("app_id") and config.get("secret")),
         "connecte": bool(config.get("access_token")),
         "redirect": DEEZER_REDIRECT,
+        "erreur": None if config.get("access_token") else ERREURS_CONNEXION.get("deezer"),
     }
 
 
@@ -223,7 +282,7 @@ def deezer_demarrer_connexion():
     if not app_id or not secret:
         raise Erreur("Configurez d’abord l’Application Deezer dans l’atelier.")
     state = secrets.token_urlsafe(24)
-    resultat = {"ok": False, "erreur": None}
+    ERREURS_CONNEXION["deezer"] = None
 
     class Callback(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -232,13 +291,14 @@ def deezer_demarrer_connexion():
         def do_GET(self):
             query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             if query.get("state", [""])[0] != state:
-                resultat["erreur"] = "État OAuth non valide."
+                ERREURS_CONNEXION["deezer"] = "Connexion Deezer refusée : état OAuth non valide."
                 self._reponse("Connexion Deezer refusée : état OAuth non valide.")
                 return
             code = query.get("code", [""])[0]
             if not code:
-                resultat["erreur"] = query.get("error_description", ["Connexion Deezer annulée."])[0]
-                self._reponse("Connexion Deezer annulée.")
+                detail = query.get("error_description", [""])[0]
+                ERREURS_CONNEXION["deezer"] = "Connexion Deezer annulée." + (f" ({detail[:200]})" if detail else "")
+                self._reponse("Connexion Deezer annulée.", detail)
                 return
             params = urllib.parse.urlencode({
                 "app_id": app_id,
@@ -258,15 +318,14 @@ def deezer_demarrer_connexion():
                 nouvelle.update({"app_id": app_id, "secret": secret,
                                  "redirect": DEEZER_REDIRECT, "access_token": token})
                 FICHIER_DEEZER.write_text(json.dumps(nouvelle, ensure_ascii=False), encoding="utf-8")
-                resultat["ok"] = True
+                ERREURS_CONNEXION["deezer"] = None
                 self._reponse("Deezer connecté. Vous pouvez fermer cette fenêtre.")
             except Exception as e:
-                resultat["erreur"] = str(e)
-                self._reponse("Connexion Deezer échouée. Retournez dans l’atelier.")
+                ERREURS_CONNEXION["deezer"] = f"Connexion Deezer échouée : {str(e)[:200]}"
+                self._reponse("Connexion Deezer échouée. Retournez dans l’atelier.", e)
 
-        def _reponse(self, message):
-            corps = ("<!doctype html><meta charset=\"utf-8\"><title>Deezer</title>"
-                     f"<p style=\"font:18px sans-serif\">{message}</p>").encode("utf-8")
+        def _reponse(self, message, detail=None):
+            corps = page_connexion("Deezer", message, detail)
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(corps)))
@@ -414,6 +473,16 @@ def spotify_lister_playlists(maximum=50):
     } for p in items[:maximum] if p.get("id")]
 
 
+# Spotify sépare les artistes d'un titre par une virgule suivie d'une espace insécable (page publique de la
+# playlist). On garde la même convention pour les titres lus avec l'API : le premier artiste se retrouve alors
+# sans couper un nom qui contient une virgule ou une barre (« Earth, Wind & Fire », « AC/DC », « Tyler, The Creator »).
+SEPARATEUR_SPOTIFY = ",\u00a0"
+
+
+def joindre_artistes_spotify(artistes):
+    return SEPARATEUR_SPOTIFY.join(a.get("name", "") for a in artistes or [] if isinstance(a, dict))
+
+
 def spotify_lire_playlist(pid, nombre=500, notes=None):
     """Playlist du compte. Depuis février 2026, Spotify a supprimé /playlists/{id}/tracks (refusé avec 403 : plus
     aucune playlist du compte ne se lisait) au profit de /items, où chaque titre est rangé sous « item ». Il ne
@@ -432,7 +501,7 @@ def spotify_lire_playlist(pid, nombre=500, notes=None):
                 piste = element.get("item") or element.get("track")
                 if not piste or piste.get("is_local") or piste.get("type", "track") != "track":
                     continue                             # fichier local, épisode de podcast
-                artistes = ", ".join(a.get("name", "") for a in piste.get("artists") or [])
+                artistes = joindre_artistes_spotify(piste.get("artists"))
                 titre = piste.get("name")
                 if titre:
                     pistes.append({"title": titre, "artists": artistes})
@@ -479,7 +548,7 @@ def spotify_lire_collection(kind, nombre=500):
                 piste = item.get("track")
                 if not piste:
                     continue
-                artistes = ", ".join(a.get("name", "") for a in piste.get("artists") or [])
+                artistes = joindre_artistes_spotify(piste.get("artists"))
                 titre = piste.get("name")
                 if titre:
                     pistes.append({"title": titre, "artists": artistes})
@@ -497,7 +566,7 @@ def spotify_lire_collection(kind, nombre=500):
             if not piste:
                 continue
             titre = piste.get("name")
-            artistes = ", ".join(a.get("name", "") for a in piste.get("artists") or [])
+            artistes = joindre_artistes_spotify(piste.get("artists"))
             cle = (titre or "").lower(), artistes.lower()
             if titre and cle not in vus:
                 vus.add(cle)
@@ -523,7 +592,7 @@ def spotify_demarrer_connexion():
         hashlib.sha256(verifier.encode("ascii")).digest()
     ).rstrip(b"=").decode("ascii")
     state = secrets.token_urlsafe(24)
-    resultat = {"ok": False, "erreur": None}
+    ERREURS_CONNEXION["spotify"] = None
 
     class Callback(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -532,16 +601,16 @@ def spotify_demarrer_connexion():
         def do_GET(self):
             query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             if query.get("state", [""])[0] != state:
-                resultat["erreur"] = "État OAuth non valide."
+                ERREURS_CONNEXION["spotify"] = "Connexion Spotify refusée : état OAuth non valide."
                 self._reponse("Connexion Spotify refusée : état OAuth non valide.")
                 return
             if query.get("error"):
-                resultat["erreur"] = "Connexion Spotify annulée."
-                self._reponse("Connexion Spotify annulée.")
+                ERREURS_CONNEXION["spotify"] = f"Connexion Spotify annulée ({query['error'][0][:100]})."
+                self._reponse("Connexion Spotify annulée.", query["error"][0])
                 return
             code = query.get("code", [""])[0]
             if not code:
-                resultat["erreur"] = "Spotify n’a pas renvoyé de code."
+                ERREURS_CONNEXION["spotify"] = "Connexion Spotify échouée : Spotify n’a pas renvoyé de code."
                 self._reponse("Connexion Spotify échouée.")
                 return
             data = urllib.parse.urlencode({
@@ -569,15 +638,14 @@ def spotify_demarrer_connexion():
                     "expires_at": time.time() + int(tokens.get("expires_in", 3600)) - 60,
                 }
                 FICHIER_SPOTIFY.write_text(json.dumps(nouvelle, ensure_ascii=False), encoding="utf-8")
-                resultat["ok"] = True
+                ERREURS_CONNEXION["spotify"] = None
                 self._reponse("Spotify connecté. Vous pouvez fermer cette fenêtre.")
             except Exception as e:
-                resultat["erreur"] = str(e)
-                self._reponse("Connexion Spotify échouée. Retournez dans l’atelier.")
+                ERREURS_CONNEXION["spotify"] = f"Connexion Spotify échouée : {str(e)[:200]}"
+                self._reponse("Connexion Spotify échouée. Retournez dans l’atelier.", e)
 
-        def _reponse(self, message):
-            corps = ("<!doctype html><meta charset=\"utf-8\"><title>Spotify</title>"
-                     f"<p style=\"font:18px sans-serif\">{message}</p>").encode("utf-8")
+        def _reponse(self, message, detail=None):
+            corps = page_connexion("Spotify", message, detail)
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(corps)))
@@ -735,7 +803,8 @@ def detecter_source(texte):
         return "deezer_favoris", texte
     if re.fullmatch(r"deezer:\d+", bas):                # playlist du compte Deezer connecté (même privée)
         return "deezer_playlist", bas.split(":", 1)[1]
-    if "deezer" in bas or (texte.isdigit() and len(texte) >= 5):   # numéro de playlist Deezer
+    # lien Deezer (seulement un vrai domaine Deezer : « https://autre.site/?deezer » n'est pas ouvert), ou numéro
+    if est_hote_deezer(hote) or (texte.isdigit() and len(texte) >= 5):
         return "playlist", texte
     if re.match(r"(https?://|www\.)", bas):
         raise Erreur("Lien non reconnu : utilisez Deezer, Spotify ou YouTube.")
@@ -812,6 +881,7 @@ def telecharger(url, cible):
     """Télécharge un extrait. Renvoie False si le lien est expiré / refusé."""
     derniere = None
     for tentative in range(4):
+        verifier_annulation()
         if tentative:
             time.sleep(2 ** tentative)
         try:
@@ -849,11 +919,80 @@ def sans_accents(s):
     return "".join(c for c in s if not unicodedata.combining(c))
 
 
+def lettre_latine(c):
+    return unicodedata.name(c, "").startswith("LATIN")
+
+
 def normaliser(s):
-    s = sans_accents(s).lower()
-    s = s.replace("&", " and ").replace("’", "'")
-    s = re.sub(r"[^a-z0-9]+", " ", s)
+    """Clé de comparaison : minuscules, sans accents ni ponctuation. Les noms en cyrillique, grec, chinois,
+    japonais, coréen, arabe... gardent leurs lettres : avant, « Кино », « 米津玄師 » ou « 방탄소년단 » donnaient tous
+    une clé vide (faux doublons, historique qui bloquait tous ces titres d'un coup). Les clés en lettres latines
+    sont inchangées : l'historique déjà enregistré reste valable."""
+    s = unicodedata.normalize("NFKC", s or "")
+    if not any(c.isalpha() and not lettre_latine(c) for c in s):
+        s = sans_accents(s).lower()
+        s = s.replace("&", " and ").replace("’", "'")
+        s = re.sub(r"[^a-z0-9]+", " ", s)
+        return " ".join(s.split())
+    s = "".join(sans_accents(c) if lettre_latine(c) else c for c in s.lower())
+    s = s.replace("&", " and ")
+    s = "".join(c if unicodedata.category(c)[0] in "LNM" else " " for c in s)
     return " ".join(s.split())
+
+
+CYRILLIQUE = dict(zip("абвгдеёжзийклмнопрстуфхцчшщъыьэюяіїєґђјљњћџ",
+                      ["a", "b", "v", "g", "d", "e", "yo", "zh", "z", "i", "y", "k", "l", "m", "n", "o", "p", "r", "s",
+                       "t", "u", "f", "kh", "ts", "ch", "sh", "shch", "", "y", "", "e", "yu", "ya", "i", "yi", "ye", "g",
+                       "dj", "j", "lj", "nj", "c", "dz"]))
+GREC = dict(zip("αβγδεζηθικλμνξοπρσςτυφχψωάέήίόύώϊϋΐΰ",
+                ["a", "v", "g", "d", "e", "z", "i", "th", "i", "k", "l", "m", "n", "x", "o", "p", "r", "s", "s", "t",
+                 "y", "f", "ch", "ps", "o", "a", "e", "i", "i", "o", "y", "o", "i", "y", "i", "y"]))
+
+
+def translitterer(texte):
+    """Cyrillique et grec écrits en lettres latines (« Группа крови » -> « Gruppa krovi »)."""
+    sortie = []
+    for ch in texte or "":
+        bas = ch.lower()
+        t = CYRILLIQUE.get(bas, GREC.get(bas))
+        if t is None:
+            sortie.append(ch)
+        else:
+            sortie.append(t.capitalize() if ch != bas else t)
+    return "".join(sortie)
+
+
+def ecriture_comparable(texte):
+    """Lettres latines, ou d'un alphabet qu'on sait transcrire : « Кино » se compare à « Kino », pas « 米津玄師 »
+    à « Kenshi Yonezu »."""
+    return all(not c.isalpha() or lettre_latine(c) for c in unicodedata.normalize("NFKC", translitterer(texte)))
+
+
+def cle_comparaison(texte):
+    return normaliser(translitterer(texte))
+
+
+def meme_artiste(voulu, trouve):
+    """« Beatles » = « The Beatles », « Queen » = « Queen & David Bowie », « Kino » = « Кино » ; mais « M » n'est pas
+    « Eminem » (comparaison par mots entiers, jamais avec un nom vide)."""
+    voulu, trouve = cle_comparaison(voulu), cle_comparaison(trouve)
+    if not voulu or not trouve:
+        return False
+    return f" {voulu} " in f" {trouve} " or f" {trouve} " in f" {voulu} "
+
+
+def titre_equivalent(a, b):
+    """Même titre, hors version (« - Remastered », « (feat. X) ») et alphabet (« Gruppa krovi » = « Группа крови »)."""
+    na = normaliser_titre(translitterer(a or ""))
+    return bool(na) and na == normaliser_titre(translitterer(b or ""))
+
+
+def cle_artiste(nom):
+    """Artiste principal, pour la limite de titres par artiste et l'ordre des extraits : « Calvin Harris & Dua
+    Lipa » et « Calvin Harris feat. Rihanna » comptent pour Calvin Harris."""
+    principal = re.split(r"\s+(?:feat\.?|ft\.?|featuring|with|avec|x|vs\.?)\s+|\s*[,&+;]\s*|\s+(?:et|and)\s+",
+                         nom or "", maxsplit=1, flags=re.I)[0]
+    return normaliser(principal) or normaliser(nom or "")
 
 
 def normaliser_titre(titre):
@@ -882,18 +1021,43 @@ def piste_vers_dict(p):
 
 # ---------- Sources de morceaux ----------
 
+def est_hote_deezer(hote):
+    """deezer.com et ses sous-domaines, liens courts de partage (link.deezer.com, deezer.page.link)."""
+    hote = (hote or "").lower()
+    return hote in ("deezer.com", "deezer.page.link") or hote.endswith(".deezer.com")
+
+
+def deezer_lien_autorise(url):
+    try:
+        part = urllib.parse.urlsplit(url)
+        return (part.scheme.lower() in ("http", "https") and not part.username and not part.password
+                and est_hote_deezer(part.hostname))
+    except ValueError:
+        return False
+
+
 def id_playlist(texte):
     """Accepte un numéro, un lien deezer.com/.../playlist/123 ou un lien court de partage."""
     texte = texte.strip().strip('"').strip()
     if texte.isdigit():
         return texte
+    lien = texte if re.match(r"https?://", texte, re.I) else "https://" + texte
+    if not deezer_lien_autorise(lien):
+        raise Erreur(f"Lien non reconnu : {texte}\nExemple attendu : https://www.deezer.com/fr/playlist/867825522")
     m = re.search(r"playlist/(\d+)", texte)
     if m:
         return m.group(1)
-    if re.match(r"https?://", texte):
+    if re.match(r"https?://", texte, re.I):
+
+        class RedirectionDeezer(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                if not deezer_lien_autorise(newurl):      # un lien court ne doit mener qu'à Deezer
+                    raise urllib.error.HTTPError(newurl, code, "Redirection hors de Deezer refusée", headers, fp)
+                return super().redirect_request(req, fp, code, msg, headers, newurl)
+
         try:
             req = urllib.request.Request(texte, headers=UA)
-            with urllib.request.urlopen(req, timeout=20) as r:
+            with urllib.request.build_opener(RedirectionDeezer()).open(req, timeout=20) as r:
                 final = r.geturl()
                 corps = r.read(200_000).decode("utf-8", "replace")
         except Exception as e:
@@ -986,19 +1150,15 @@ def dedoublonner(pistes):
     return list(uniques.values())
 
 
-def candidats(pool, bloques, top, max_artiste):
-    """Filtre de popularité, historique, tirage au sort, limite par artiste."""
+def candidats(pool, bloques, top, max_artiste, besoin=None):
+    """Filtre de popularité, historique, tirage au sort, limite par artiste. Avec `besoin` : si la limite ne laisse
+    pas assez de titres, ceux en trop restent à la fin, en remplaçants de dernier recours (voir diversifier_artistes).
+    L'ordre reste celui du tirage : c'est l'ordre final des extraits qui sépare deux titres du même artiste."""
     tri = sorted(pool, key=lambda p: p["rank"], reverse=True)
     garde = tri[:max(1, math.ceil(len(tri) * top / 100))] if tri else []
     dispo = [p for p in garde if p["cle"] not in bloques]
     random.shuffle(dispo)
-    choix, compte = [], Counter()
-    for p in dispo:
-        a = normaliser(p["artiste"])
-        if compte[a] < max_artiste:
-            choix.append(p)
-            compte[a] += 1
-    return choix
+    return diversifier_artistes(dispo, max_artiste, besoin)
 
 
 # ---------- Rester dans le thème : langue / pays ----------
@@ -1237,7 +1397,8 @@ class FiltreTheme:
         ls = LANGUES_PAYS.get(pays, {"en"}) if pays else set()
         if ls and (len(ls) == 1 or not ls & self.langues):
             self.decisions[k] = (bool(ls & self.langues), f"artiste du pays {pays}")
-        else:                                     # pays bilingue (Canada, Suisse...) ou inconnu :                                     # rien de sûr : il faut que plusieurs playlists l'aient
+        else:                                     # pays bilingue (Canada, Suisse...) ou inconnu : rien de sûr,
+            # il faut que plusieurs playlists l'aient
             ok = presence.get(k, 0) >= 2 or k in fiables
             self.decisions[k] = (ok, "présent dans plusieurs playlists du thème" if ok
                                  else "langue incertaine, une seule playlist")
@@ -1367,6 +1528,13 @@ def source_theme(theme, nombre, bloques, args, notes):
             break
         afficher(f"  Stock insuffisant : {len(choix)} titres disponibles pour {besoin} nécessaires "
                  f"({len(utilisees)} playlists, {top:g} % les plus populaires).")
+    if len(choix) < besoin and pool:
+        # dernier recours : plus de titres par artiste (la fiche problemes.txt le signalera s'ils servent)
+        complet = candidats(pool, bloques, top, args.max_artiste, besoin)
+        if filtre:
+            complet = filtre.choisir(pool, complet, presence, fiables, besoin)
+        if len(complet) > len(choix):
+            choix = complet
     if top != args.top:
         notes.append(f"Filtre de popularité élargi à {top:g} % pour avoir assez de titres.")
     ajoutees = [pl["title"] for pl in utilisees if pl not in editoriales]
@@ -1405,6 +1573,34 @@ def source_theme(theme, nombre, bloques, args, notes):
     return choix, desc
 
 
+def source_favoris(nombre, bloques, args, notes):
+    """Favoris du compte Deezer : les titres eux-mêmes (extrait déjà connu), tirés au sort parmi tous les favoris,
+    avec l'historique et la limite par artiste des playlists. Avant, seuls les plus récents étaient lus, puis
+    recherchés à nouveau par leur nom (parfois une autre version), et les titres déjà joués revenaient.
+    Pas de filtre de popularité : ce sont vos titres. Les titres joués récemment ne servent qu'en dernier recours."""
+    afficher("Lecture des favoris Deezer...")
+    pistes = [piste_vers_dict(p) for p in deezer_lire_favoris(500)
+              if isinstance(p, dict) and p.get("preview") and p.get("readable", True) and p.get("artist")
+              and p.get("title")]
+    if not pistes:
+        raise Erreur("Aucun titre favori écoutable sur Deezer.")
+    pool = dedoublonner(pistes)
+    afficher(f"  Favoris : {len(pool)} titres")
+    besoin = math.ceil(nombre * MARGE)
+    neufs = [p for p in pool if p["cle"] not in bloques]
+    deja = [p for p in pool if p["cle"] in bloques]
+    random.shuffle(neufs)
+    random.shuffle(deja)
+    if getattr(args, "sans_repetition", False):
+        deja = []
+    choix = diversifier_artistes(neufs + deja, args.max_artiste, besoin)
+    utilises = sum(1 for p in choix[:nombre] if p["cle"] in bloques)
+    if utilises:
+        notes.append(f"{utilises} titres favoris déjà utilisés lors des derniers lancements ont été repris, faute "
+                     "d'assez de favoris nouveaux.")
+    return choix, f"favoris Deezer ({len(pool)} titres)"
+
+
 def source_playlist(lien, nombre, bloques, args, notes, compte=False):
     pid = id_playlist(lien)
     afficher(f"Lecture de la playlist {pid}...")
@@ -1421,6 +1617,9 @@ def source_playlist(lien, nombre, bloques, args, notes, compte=False):
             break
         afficher(f"  Stock insuffisant : {len(choix)} titres disponibles pour {besoin} nécessaires "
                  f"({top:g} % les plus populaires).")
+    else:
+        # playlist peu variée (un seul artiste, un album) : plus de titres par artiste plutôt qu'un blind test court
+        choix = candidats(pool, bloques, top, args.max_artiste, besoin)
     if top != args.top:
         notes.append(f"Filtre de popularité élargi à {top:g} % pour avoir assez de titres.")
     return choix, f"playlist « {titre} » ({pid})"
@@ -1439,33 +1638,53 @@ def lire_liste(chemin):
     return [l.strip() for l in texte.splitlines() if l.strip() and not l.strip().startswith("#")]
 
 
-def chercher_titre(ligne):
-    """Mode liste : meilleur résultat Deezer pour 'Artiste - Titre'."""
+def chercher_titre(ligne, indice=None):
+    """Mode liste : meilleur résultat Deezer pour « Artiste - Titre », ou pour un titre seul (`indice` : un nom
+    d'artiste probable, la chaîne d'une vidéo YouTube). Le résultat porte « correspondance » :
+      exacte    artiste et titre retrouvés (aussi dans un autre alphabet : « Kino » = « Кино ») ;
+      artiste   bon artiste, autre titre (faute de frappe dans la liste ?) : on affichera le titre trouvé ;
+      reprise   même titre, autre artiste (reprise, nom mal orthographié) : on affichera l'artiste trouvé ;
+      ecriture  artiste et titre écrits dans un alphabet qu'on ne sait pas comparer (chinois, japonais, arabe...),
+                trouvés par la recherche stricte de Deezer (champs artiste ET titre) ;
+      titre     ligne sans artiste : même titre.
+    Jamais un morceau sans rapport : avant, faute de mieux, le premier résultat de la recherche était gardé (« Rik
+    Astley - Never Gonna Give You Up » jouait « DJ Parodie - Rickrolled (Parody Mix) »)."""
     if " - " in ligne:
         artiste, titre = [s.strip() for s in ligne.split(" - ", 1)]
-        requetes = [f'artist:"{artiste}" track:"{titre}"', f"{artiste} {titre}"]
-        voulu_a = normaliser(artiste)
+        requetes = [(f'artist:"{artiste}" track:"{titre}"', True), (f"{artiste} {titre}", False)]
     else:
-        requetes, voulu_a, titre = [ligne], None, None
-    secours = None
-    for q in requetes:
+        artiste, titre = (indice or "").strip() or None, ligne.strip()
+        requetes = ([(f"{artiste} {titre}", False)] if artiste else []) + [(titre, False)]
+    lisible = ecriture_comparable(artiste or "") and ecriture_comparable(titre)
+    mots_titre = f" {normaliser(translitterer(titre))} "
+    rangs = {"exacte": 2, "ecriture": 1, "artiste": 0}
+    meilleur = secours = None
+    for q, stricte in requetes:
         bons = []
         for p in api("/search?q=" + urllib.parse.quote(q)).get("data", []):
-            if not p.get("preview") or not p.get("readable", True):
+            if not p.get("preview") or not p.get("readable", True) or not p.get("artist"):
                 continue
             d = piste_vers_dict(p)
-            a = normaliser(d["artiste"])
-            if voulu_a is None or voulu_a in a or a in voulu_a:
-                bons.append(d)
-            secours = secours or d
+            meme_titre = titre_equivalent(d["titre"], titre)
+            autre_ecriture = stricte and lisible and not ecriture_comparable(d["titre"])
+            if artiste and meme_artiste(artiste, d["artiste"]):
+                bons.append(dict(d, correspondance="exacte" if meme_titre
+                                 else "ecriture" if autre_ecriture else "artiste"))
+            elif secours is None and meme_titre:
+                secours = dict(d, correspondance="reprise" if artiste else "titre")
+            elif secours is None and autre_ecriture and not ecriture_comparable(d["artiste"]):
+                secours = dict(d, correspondance="ecriture")
         if bons:
-            if titre is None:
-                return bons[0]
-            # titre exact d'abord (évite remix / feat.), puis même titre hors version, puis popularité
-            return max(bons, key=lambda d: (normaliser(d["titre"]) == normaliser(titre),
-                                            normaliser_titre(d["titre"]) == normaliser_titre(titre),
-                                            d["rank"]))
-    return secours
+            # titre exact d'abord (évite remix / feat.), puis même titre hors version, puis titre contenu
+            # (« Ue O Muite Arukou (Sukiyaki) » pour « Sukiyaki »), puis popularité
+            b = max(bons, key=lambda d: (normaliser(d["titre"]) == normaliser(titre), rangs[d["correspondance"]],
+                                         mots_titre in f" {normaliser(translitterer(d['titre']))} ", d["rank"]))
+            if b["correspondance"] != "artiste":
+                return b
+            meilleur = meilleur or b
+    # même artiste mais autre titre plutôt qu'une reprise du même titre : « Kyu Sakamoto - Sukiyaki » ne doit pas
+    # devenir la version anglaise de A Taste of Honey
+    return meilleur or secours
 
 
 def source_liste(chemin, nombre, bloques, args, notes):
@@ -1492,10 +1711,9 @@ def lire_metadonnees_audio(fichier):
     """Lit les étiquettes textuelles prises en charge par ffprobe."""
     if not OUTILS.get("ffprobe"):
         verifier_outils()
-    r = subprocess.run(
+    r = executer(
         [OUTILS["ffprobe"], "-v", "error", "-show_entries", "format_tags:stream_tags", "-of", "json",
-         str(fichier)],
-        capture_output=True, text=True, encoding="utf-8", errors="replace")
+         str(fichier)], 60, text=True, encoding="utf-8", errors="replace")
     if r.returncode:
         detail = (r.stderr.strip().splitlines() or ["erreur ffprobe inconnue"])[-1]
         raise Erreur(f"lecture des métadonnées impossible ({detail})")
@@ -1593,8 +1811,12 @@ def source_audio_locale(chemin, nombre, bloques, args, notes):
         except Erreur as e:
             tags = {}
             notes.append(f"Métadonnées non lues pour {fichier.name} : {e} ; nom du fichier utilisé.")
-        # « 01 - Titre » : un numéro de piste, pas un artiste
-        nom_valide = bool(SEPARATEUR_NOM.search(nom)) and not re.fullmatch(r"[\d\s.]+", SEPARATEUR_NOM.split(nom, 1)[0])
+        # « 01 - Titre », « 01 - Artiste - Titre » : le numéro de piste n'est ni l'artiste ni une partie du titre
+        # (avant, « 01 - Titre » sans étiquettes donnait la réponse « Artiste inconnu - 01 - Titre »)
+        parties = SEPARATEUR_NOM.split(nom, 1)
+        if len(parties) == 2 and re.fullmatch(r"[\d\s.]+", parties[0]) and parties[1].strip():
+            nom = parties[1].strip()
+        nom_valide = bool(SEPARATEUR_NOM.search(nom))
         if nom_valide:
             artiste_fichier, titre_fichier = (part.strip() for part in SEPARATEUR_NOM.split(nom, 1))
         else:
@@ -1646,17 +1868,64 @@ def source_audio_locale(chemin, nombre, bloques, args, notes):
         if oeuvre:
             candidat["oeuvre"] = oeuvre
             candidat["titre_court"] = titre_sans_oeuvre(titre, oeuvre)
-            candidat["interprete"] = valeur_tag_audio(tags, "performer")
+            # sans étiquette « performer » : l'artiste du fichier, sauf troupe, distribution, compositeur ou artiste
+            # inconnu, comme pour Deezer (identifier_oeuvre). Avant, la carte réponse n'avait pas d'interprète
+            interprete = valeur_tag_audio(tags, "performer")
+            if (not interprete and artiste != "Artiste inconnu" and not est_collectif(artiste, oeuvre)
+                    and normaliser(artiste) not in COMPOSITEURS):
+                interprete = artiste
+            candidat["interprete"] = interprete
         choix.append(candidat)
 
     if not choix:
         raise Erreur(f"Aucun fichier audio avec un nom exploitable dans {dossier}.")
     if getattr(args, "melanger", False):
         random.shuffle(choix)
+    # tous les fichiers restent : ceux au-delà de la limite par artiste servent de remplaçants, puis de fausses
+    # propositions (avant, un dossier d'un seul artiste donnait UNE question : 2 titres gardés, dont 3 en réserve...)
+    choix = diversifier_artistes(choix, getattr(args, "max_artiste", 2), math.inf)
     return choix, f"dossier audio « {dossier.name} »"
 
 
-def source_lignes(lignes, libelle, nombre, bloques, args, notes, titres_source=None):
+def diversifier_artistes(choix, max_artiste, besoin=None):
+    """Même règle pour toutes les sources : au plus `max_artiste` titres par artiste principal, dans l'ordre donné
+    (une liste non mélangée garde son ordre). Les titres en trop ne sont gardés, à la fin, que si la limite ne laisse
+    pas `besoin` titres : d'abord le 3e titre de chaque artiste, puis le 4e... La limite ne monte donc que si la source
+    n'est pas assez variée (dossier d'un seul artiste, album), et seulement d'autant qu'il faut : la fiche
+    problemes.txt le signale (noter_limite_artistes). `besoin` infini (listes, dossiers locaux) : tous les titres
+    restent disponibles, comme remplaçants ou fausses propositions."""
+    max_artiste = max(1, int(max_artiste or 1))
+    gardes, reserve, compte = [], [], Counter()
+    for c in choix:
+        a = cle_artiste(c.get("artiste") or "")
+        compte[a] += 1
+        if compte[a] <= max_artiste:
+            gardes.append(c)
+        else:
+            reserve.append((compte[a], len(reserve), c))
+    if besoin is not None and len(gardes) < besoin:
+        gardes += [c for _, _, c in sorted(reserve, key=lambda x: x[:2])]
+    return gardes
+
+
+def noter_limite_artistes(choisis, max_artiste, notes):
+    """Signale les artistes au-delà de la limite (source trop peu variée pour le nombre d'extraits demandé)."""
+    compte, noms = Counter(), {}
+    for c in choisis:
+        a = cle_artiste(c.get("artiste") or "")
+        compte[a] += 1
+        noms.setdefault(a, c.get("artiste") or "?")
+    trop = sorted(((n, noms[a]) for a, n in compte.items() if n > max_artiste), key=lambda x: (-x[0], x[1]))
+    if not trop:
+        return
+    msg = (f"Limite de {max_artiste} titres par artiste dépassée, faute de titres assez variés dans la source : "
+           + ", ".join(f"{nom} ({n} titres)" for n, nom in trop) + ".")
+    if msg not in notes:
+        afficher("  " + msg)
+        notes.append(msg)
+
+
+def source_lignes(lignes, libelle, nombre, bloques, args, notes, titres_source=None, indices=None):
     """Titres donnés un par un (fichier liste ou playlist Spotify), cherchés sur Deezer."""
     titres_source = titres_source or [None] * len(lignes)
     # « Artiste - Titre | indication | famille » : l'indication (ex. la langue) s'affiche sur la carte
@@ -1666,14 +1935,15 @@ def source_lignes(lignes, libelle, nombre, bloques, args, notes, titres_source=N
     familles = [p[2] if len(p) > 2 else None for p in parts]
     lignes = [p[0] for p in parts]
     afficher(f"Recherche de {len(lignes)} titres sur Deezer...")
+    indices = indices or [None] * len(lignes)
     with ThreadPoolExecutor(PARALLELE) as ex:
-        resultats = list(ex.map(chercher_titre, lignes))
+        resultats = list(ex.map(chercher_titre, lignes, indices))
     choix, vues = [], set()
     for ligne, res, indication, famille, titre_source in zip(lignes, resultats, indications, familles,
                                                              titres_source):
         if not res:
             afficher(f"  INTROUVABLE : {ligne}")
-            notes.append(f"Introuvable sur Deezer : {ligne}")
+            notes.append(f"Introuvable sur Deezer (aucun résultat de même artiste ou de même titre) : {ligne}")
             continue
         k = cle_titre(res["artiste"], res["titre"])
         if k in vues:
@@ -1688,26 +1958,37 @@ def source_lignes(lignes, libelle, nombre, bloques, args, notes, titres_source=N
             afficher(f"  Déjà utilisé récemment (gardé) : {ligne}")
             notes.append(f"Déjà utilisé lors d'un des derniers lancements (gardé) : {ligne}")
         trouve = f"{res['artiste']} - {res['titre']}"
+        # La fiche réponses reprend votre ligne telle quelle quand le morceau trouvé est bien le sien ; sinon elle
+        # annonce ce qu'on entend vraiment (l'extrait et la réponse doivent toujours correspondre).
+        reponse = trouve
+        sorte = res.get("correspondance")
         if " - " in ligne:
-            voulu_a = normaliser(ligne.split(" - ", 1)[0])
-            a = normaliser(res["artiste"])
-            if not (voulu_a in a or a in voulu_a):
-                # Deezer n'a pas l'artiste demandé : on a pris la version d'un autre (reprise ?), alors que
-                # la fiche réponses annoncera l'artiste de votre liste
+            artiste_l, titre_l = [s.strip() for s in ligne.split(" - ", 1)]
+            if sorte == "exacte":
+                reponse = ligne
+            elif sorte == "ecriture":
+                reponse = ligne              # « Teresa Teng - ... » trouvé en chinois : votre écriture est gardée
+                notes.append(f"À vérifier, écrit autrement sur Deezer : « {ligne} » -> trouvé « {trouve} »")
+            elif sorte == "artiste":
+                reponse = f"{artiste_l} - {res['titre']}"
+                afficher(f"  AUTRE TITRE : « {ligne} » -> trouvé « {trouve} »")
+                notes.append(f"À vérifier, autre titre de l'artiste : « {ligne} » -> joué « {trouve} »")
+            else:
+                reponse = f"{res['artiste']} - {titre_l}"
                 afficher(f"  AUTRE ARTISTE : « {ligne} » -> trouvé « {trouve} »")
-                notes.append(f"À vérifier, autre artiste (peut-être une reprise) : « {ligne} » -> trouvé « {trouve} »")
-            elif normaliser_titre(ligne.split(" - ", 1)[1]) != normaliser_titre(res["titre"]):
-                notes.append(f"À vérifier : « {ligne} » -> trouvé « {trouve} »")
-        # la fiche réponses reprend votre ligne telle quelle (si elle est au format « Artiste - Titre »)
-        choix.append(dict(res, cle=k, reponse=ligne if " - " in ligne else trouve, note=indication,
-                          famille=famille, titre_source=titre_source))
+                notes.append(f"À vérifier, autre artiste (reprise, ou nom mal écrit dans la liste) : « {ligne} » "
+                             f"-> joué « {trouve} »")
+        choix.append(dict(res, cle=k, reponse=reponse, note=indication, famille=famille, titre_source=titre_source))
     if getattr(args, "_ecartes", 0):
         afficher(f"  {args._ecartes} titres déjà utilisés lors des derniers lancements : écartés.")
         notes.append(f"{args._ecartes} titres déjà utilisés lors des {args.blocage} derniers lancements "
                      "ont été écartés (--sans-repetition).")
-    # 5) mélange facultatif
+    # 5) mélange facultatif (les titres joués récemment passent alors après les autres), puis limite par artiste :
+    # les titres en trop restent à la fin, comme remplaçants
     if args.melanger:
         random.shuffle(choix)
+        choix.sort(key=lambda c: c["cle"] in bloques)
+    choix = diversifier_artistes(choix, getattr(args, "max_artiste", 2), math.inf)
     if len(lignes) > nombre:
         quoi = "tirés au sort" if args.melanger else "premiers titres valides"
         notes.append(f"La liste contient {len(lignes)} lignes : {nombre} {quoi} sont utilisés, "
@@ -1761,7 +2042,7 @@ def titre_spotify(uri):
     verifier_annulation()
     entite, _ = page_spotify(f"https://open.spotify.com/embed/track/{uri.split(':')[-1]}")
     return {"uri": uri, "title": entite.get("name") or entite.get("title"),
-            "subtitle": ", ".join(a.get("name", "") for a in entite.get("artists") or [])}
+            "subtitle": joindre_artistes_spotify(entite.get("artists"))}
 
 
 def suite_spotify(pid, jeton, pistes):
@@ -1873,6 +2154,16 @@ def lire_spotify(lien, notes=None):
     return entite.get("name", "Spotify"), pistes
 
 
+def normaliser_artistes(chaine):
+    """Premier artiste d'une mention Spotify « A,<espace insécable>B ». On ne coupe ni sur « / », ni sur une virgule
+    suivie d'une espace normale, ni sur « x » : « AC/DC », « Earth, Wind & Fire », « Tyler, The Creator » et
+    « Malcolm X Band » sont des noms complets (avant : « AC », « Earth », « Tyler », « Malcolm »)."""
+    texte = (chaine or "").strip()
+    partie = texte.split(SEPARATEUR_SPOTIFY, 1)[0]
+    partie = re.split(r"\s+(?:feat\.?|ft\.?|featuring)\s+", partie, maxsplit=1, flags=re.I)[0]
+    return partie.strip()
+
+
 def source_spotify(lien, nombre, bloques, args, notes):
     afficher("Lecture de la playlist Spotify...")
     if lien.startswith("spotify:playlist:"):
@@ -1881,19 +2172,22 @@ def source_spotify(lien, nombre, bloques, args, notes):
         pistes = [{"title": p["title"], "subtitle": p["artists"]} for p in pistes_api]
     elif lien == "spotify:aimes":
         nom, pistes_api = spotify_lire_collection("aimes")
+        args.melanger = True       # titres aimés : tirage au sort (sinon toujours les mêmes, les plus récents)
         pistes = [{"title": p["title"], "subtitle": p["artists"]} for p in pistes_api]
     elif lien == "spotify:recent":
         nom, pistes_api = spotify_lire_collection("recent")
+        args.melanger = True
         pistes = [{"title": p["title"], "subtitle": p["artists"]} for p in pistes_api]
     elif lien == "spotify:recommandations":
         nom, pistes_api = spotify_lire_collection("recommandations")
+        args.melanger = True
         pistes = [{"title": p["title"], "subtitle": p["artists"]} for p in pistes_api]
     else:
         nom, pistes = lire_spotify(lien, notes)
     afficher(f"  Playlist Spotify : {nom} ({len(pistes)} titres)")
     lignes, titres_source = [], []
     for p in pistes:
-        artiste = re.split(r",\s*", p.get("subtitle") or "")[0].strip()   # virgule + espace spéciale
+        artiste = normaliser_artistes(p.get("subtitle") or "")
         titre = nettoyer_titre_spotify(p.get("title") or "")
         if artiste and titre:
             lignes.append(f"{artiste} - {titre}")
@@ -1911,7 +2205,9 @@ def nettoyer_titre_youtube(titre):
     return t.strip(" -\t")
 
 
-def lire_youtube(lien, notes=None):
+def lire_youtube(lien, notes=None, avec_indices=False):
+    """Titres d'une playlist YouTube : (nom, lignes, titres d'origine), plus les indices d'artiste (nom de la
+    chaîne) avec `avec_indices`."""
     lien = lien.strip().strip('"')
     if not re.match(r"https?://", lien, re.I):
         raise Erreur("Lien YouTube invalide.")
@@ -1929,9 +2225,12 @@ def lire_youtube(lien, notes=None):
     if yt_dlp:
         commande = [yt_dlp, "--dump-single-json", "--flat-playlist", "--skip-download", "--playlist-end", "500", lien]
         try:
-            resultat = subprocess.run(commande, capture_output=True, text=True, encoding="utf-8",
-                                      errors="replace", timeout=180)
-        except (OSError, subprocess.TimeoutExpired) as e:
+            resultat = executer(commande, 180, annulable=True, text=True, encoding="utf-8", errors="replace")
+        except OSError as e:
+            raise Erreur(f"Impossible de lire la playlist YouTube : {e}")
+        except Annule:
+            raise
+        except Erreur as e:
             raise Erreur(f"Impossible de lire la playlist YouTube : {e}")
         if resultat.returncode:
             detail = (resultat.stderr or resultat.stdout or "erreur yt-dlp").strip().splitlines()[-1]
@@ -1951,7 +2250,7 @@ def lire_youtube(lien, notes=None):
         except Exception as e:
             raise Erreur(f"Impossible de lire YouTube : {e}")
     elements = data.get("entries") or ([data] if data.get("title") or data.get("id") else [])
-    lignes, titres_source = [], []
+    lignes, titres_source, indices = [], [], []
     for element in elements:
         if not isinstance(element, dict):
             continue
@@ -1959,14 +2258,15 @@ def lire_youtube(lien, notes=None):
         artiste = element.get("artist") or ""
         source = titre.strip()
         titre_nettoye = nettoyer_titre_youtube(titre)
+        indice = None
         if not artiste and " - " in titre_nettoye:
             premier, reste = (part.strip() for part in titre_nettoye.split(" - ", 1))
             if premier and reste:
                 artiste, titre_nettoye = premier, reste
         elif not artiste:
-            chaine = element.get("channel") or element.get("uploader") or ""
-            if chaine and not re.search(r"\b(official|vevo|topic)\b", chaine, re.I):
-                artiste = chaine
+            # le nom de la chaîne n'est qu'un indice pour la recherche (« RickAstleyVEVO », « 7clouds » n'étaient pas
+            # des artistes) : la réponse affichera l'artiste trouvé sur Deezer
+            indice = artiste_de_chaine(element.get("channel") or element.get("uploader") or "")
         if artiste and titre_nettoye:
             ligne = f"{artiste} - {titre_nettoye}"
         else:
@@ -1974,19 +2274,32 @@ def lire_youtube(lien, notes=None):
         if ligne:
             lignes.append(ligne)
             titres_source.append(source)
+            indices.append(indice)
     if not lignes:
         raise Erreur("Cette playlist YouTube est vide ou inaccessible.")
     message = f"Playlist YouTube « {data.get('title') or 'Sans titre'} » : {len(lignes)} titres lus."
     if notes is not None:
         notes.append(message)
-    return data.get("title") or "Playlist YouTube", lignes, titres_source
+    nom = data.get("title") or "Playlist YouTube"
+    return (nom, lignes, titres_source, indices) if avec_indices else (nom, lignes, titres_source)
+
+
+def artiste_de_chaine(chaine):
+    """« RickAstleyVEVO » -> « RickAstley », « Rick Astley - Topic » -> « Rick Astley », « Official Rick Astley »
+    -> « Rick Astley » ; None si rien ne reste."""
+    nom = re.sub(r"\s*-\s*topic$", "", (chaine or "").strip(), flags=re.I)
+    nom = re.sub(r"vevo$", "", nom, flags=re.I)
+    nom = re.sub(r"\b(official|officiel(le)?|music|musique|channel|tv)\b", " ", nom, flags=re.I)
+    nom = " ".join(nom.split()).strip(" -|")
+    return nom or None
 
 
 def source_youtube(lien, nombre, bloques, args, notes):
     afficher("Lecture de la source YouTube...")
-    nom, lignes, titres_source = lire_youtube(lien, notes)
+    nom, lignes, titres_source, indices = lire_youtube(lien, notes, avec_indices=True)
     afficher(f"  Source YouTube : {nom} ({len(lignes)} titres)")
-    return source_lignes(lignes, f"playlist YouTube « {nom} »", nombre, bloques, args, notes, titres_source)
+    return source_lignes(lignes, f"playlist YouTube « {nom} »", nombre, bloques, args, notes, titres_source,
+                         indices)
 
 
 # ---------- Traitement audio ----------
@@ -2015,120 +2328,228 @@ def verifier_outils():
 OUTILS = {}
 
 
+DELAI_AUDIO = 300        # s : décoder ou découper un morceau, même long, prend bien moins ; au-delà, ffmpeg est bloqué
+SEUIL_SILENCE = -50      # dB : en dessous, c'est du silence
+SILENCE_MAX = 0.4        # part de silence au-delà de laquelle un extrait est refusé
+
+
 def duree_audio(fichier):
-    r = subprocess.run([OUTILS["ffprobe"], "-v", "error", "-show_entries", "format=duration",
-                        "-of", "default=nw=1:nk=1", str(fichier)],
-                       capture_output=True, text=True)
+    """Durée annoncée par l'en-tête du fichier (un MP3 tronqué peut annoncer plus que ce qu'il contient)."""
+    r = executer([OUTILS["ffprobe"], "-v", "error", "-show_entries", "format=duration",
+                  "-of", "default=nw=1:nk=1", str(fichier)], 60, text=True)
     try:
         return float(r.stdout.strip())
     except ValueError:
         return 0.0
 
 
+def mesures_audio(journal):
+    """Lit dans le journal de ffmpeg la durée réellement décodée, le niveau maximal et les silences."""
+    def derniere(motif):
+        trouves = re.findall(motif, journal)
+        return trouves[-1] if trouves else None
+
+    n = derniere(r"n_samples:\s*(\d+)")
+    niveau = derniere(r"max_volume:\s*(-?inf|-?[\d.]+) dB")
+    silences, debut = [], None
+    for m in re.finditer(r"silence_(start|end):\s*(-?[\d.]+)", journal):
+        if m.group(1) == "start":
+            debut = max(0.0, float(m.group(2)))
+        elif debut is not None:
+            silences.append((debut, float(m.group(2))))
+            debut = None
+    if debut is not None:                               # silence jusqu'à la fin du fichier
+        silences.append((debut, None))
+    return {"duree": int(n) / 44100 if n is not None else None,
+            "max": float(niveau) if niveau is not None else None, "silences": silences}
+
+
+# messages de ffmpeg -> explication lisible dans problemes.txt (avant : « [aost#0:0/pcm_s16le @ 0000021b62cf3300] Task
+# finished with error code: -22 (Invalid argument) » pour un fichier abîmé)
+ERREURS_FFMPEG = (
+    ("Invalid data found when processing input", "contenu illisible : fichier abîmé, incomplet ou qui n'est pas un son"),
+    ("matches no streams", "aucune piste audio dans ce fichier"),
+    ("moov atom not found", "fichier incomplet (téléchargement interrompu ?)"),
+    ("No such file or directory", "fichier introuvable"),
+    ("Permission denied", "accès refusé (fichier ouvert dans un autre programme ?)"),
+)
+
+
+def explication_ffmpeg(journal):
+    """Raison d'un échec de ffmpeg, en clair : une cause connue, sinon la dernière erreur sans préfixe technique."""
+    journal = journal or ""
+    for motif, texte in ERREURS_FFMPEG:
+        if motif in journal:
+            return texte
+    lignes = []
+    for ligne in journal.splitlines():
+        if "Parsed_" in ligne:
+            continue
+        ligne = re.sub(r"^(\[[^\]]*\]\s*)+", "", ligne.strip())       # « [dec:mp3float @ 0000...] »
+        if ligne and not ligne.startswith(("Task finished", "Terminating thread", "Conversion failed", "size=")):
+            lignes.append(ligne)
+    return next((l for l in reversed(lignes) if "rror" in l), lignes[-1] if lignes else "erreur de décodage inconnue")
+
+
 def verifier_audio(fichier):
-    """Décode tout le fichier et signale les erreurs que ffprobe ne détecte pas avec la seule durée."""
-    r = subprocess.run(
-        [OUTILS["ffmpeg"], "-hide_banner", "-loglevel", "error", "-xerror", "-i", str(fichier),
-         "-map", "0:a:0", "-f", "null", "-"],
-        capture_output=True, text=True, encoding="utf-8", errors="replace")
+    """Décode tout le fichier : signale les erreurs que ffprobe ne détecte pas avec la seule durée, et mesure au
+    passage (même lecture) la durée vraiment décodée, le niveau maximal et les silences. Renvoie ces mesures."""
+    r = executer(
+        [OUTILS["ffmpeg"], "-hide_banner", "-nostats", "-loglevel", "info", "-xerror", "-i", str(fichier),
+         "-map", "0:a:0", "-af", f"aformat=sample_rates=44100:channel_layouts=mono,"
+                                 f"silencedetect=n={SEUIL_SILENCE}dB:d=1,volumedetect", "-f", "null", "-"],
+        DELAI_AUDIO, text=True, encoding="utf-8", errors="replace")
     if r.returncode:
-        detail = (r.stderr.strip().splitlines() or ["erreur de décodage inconnue"])[-1]
-        raise Erreur(f"fichier audio endommagé ou illisible ({detail})")
+        raise Erreur(f"fichier audio endommagé ou illisible ({explication_ffmpeg(r.stderr)})")
+    return mesures_audio(r.stderr or "")
+
+
+def silence_initial(mesures):
+    """Secondes de silence au début du morceau (0 s'il commence tout de suite)."""
+    for debut, fin in mesures.get("silences") or []:
+        if debut < 0.1:
+            return fin if fin is not None else (mesures.get("duree") or 0.0)
+    return 0.0
+
+
+def part_de_silence(mesures, longueur):
+    total = 0.0
+    for debut, fin in mesures.get("silences") or []:
+        total += (longueur if fin is None else min(fin, longueur)) - min(debut, longueur)
+    return total / longueur if longueur else 0.0
 
 
 def decouper(source, cible, debut, eff, duree):
-    """Découpe `eff` secondes, puis complète par du silence jusqu'à `duree` exactement :
-    tous les extraits d'un format ont la même durée que les clips du modèle CapCut."""
+    """Découpe `eff` secondes, puis complète par du silence jusqu'à `duree` exactement."""
     fin_fondu = max(eff - FONDU, 0)
     filtre = (f"afade=t=in:st=0:d={FONDU},afade=t=out:st={fin_fondu:.3f}:d={FONDU},"
               f"loudnorm=I=-14:TP=-2:LRA=11,aresample=44100,apad=whole_dur={duree},atrim=0:{duree}")
-    r = subprocess.run(
+    r = executer(
         [OUTILS["ffmpeg"], "-hide_banner", "-loglevel", "error", "-y",
          "-ss", f"{debut:.3f}", "-t", f"{eff:.3f}", "-i", str(source),
          "-map", "0:a:0", "-map_metadata", "-1", "-af", filtre,
          "-ac", "2", "-ar", "44100", "-c:a", "libmp3lame", "-b:a", "192k", str(cible)],
-        capture_output=True, text=True, encoding="utf-8", errors="replace")
+        DELAI_AUDIO, text=True, encoding="utf-8", errors="replace")
     if r.returncode != 0:
-        raise Erreur("ffmpeg : " + (r.stderr.strip().splitlines() or ["erreur inconnue"])[-1])
+        raise Erreur("ffmpeg : " + explication_ffmpeg(r.stderr))
 
 
 def traiter(cand, cible, tmp, debut, duree):
-    """Télécharge et découpe un extrait. Renvoie None si OK, sinon la raison du rejet."""
+    """Télécharge et découpe un extrait. Renvoie None si OK, sinon la raison du rejet (et le fichier découpé est
+    alors effacé : avant, il restait dans le lot sous le nom cNNNN.mp3)."""
     brut = Path(tmp) / (cible.stem + "_brut.mp3")
+    raison = "interrompu"
     try:
-        fichier_audio = cand.get("fichier_audio")
-        if fichier_audio:
-            source = Path(fichier_audio)
-            if not source.is_file():
-                return f"fichier audio introuvable ({source})"
-        else:
-            source = None
-        url = cand.get("preview")
-        if source is None and cand.get("id") and (not url or lien_expire(url)):
-            url = api(f"/track/{cand['id']}").get("preview")
-        if source is None and (not url or not telecharger(url, brut)):
-            if not cand.get("id"):
-                return "lien d'extrait refusé"
-            url = api(f"/track/{cand['id']}").get("preview")     # lien expiré : on le redemande
-            if not url or not telecharger(url, brut):
-                return "extrait indisponible"
-        if source is None:
-            source = brut
-        verifier_audio(source)
-        total = duree_audio(source)
-        if cand.get("audio_local"):          # morceau trop court pour ce départ : il commence plus tôt
-            debut = max(0.0, min(debut, total - duree))
-        dispo = total - debut
-        if dispo < duree - TOLERANCE:
-            return f"extrait trop court ({max(dispo, 0):.1f} s disponibles)"
-        eff = min(duree, dispo)
-        decouper(source, cible, debut, eff, duree)
-        verifier_audio(cible)
-        obtenu = duree_audio(cible)
-        if obtenu < duree - TOLERANCE:
-            return f"extrait trop court après découpe ({obtenu:.1f} s)"
-        return None
+        raison = _traiter(cand, cible, brut, debut, duree)
+    except Annule:
+        raise
     except Introuvable:
-        return "titre retiré de Deezer"
+        raison = "titre retiré de Deezer"
     except Erreur as e:
-        return str(e)
+        raison = str(e)
     except Exception as e:  # on ne veut jamais bloquer tout le lot pour un morceau
-        return f"erreur inattendue ({e})"
+        raison = f"erreur inattendue ({e})"
     finally:
-        try:
-            brut.unlink()
-        except OSError:
-            pass
+        for f in (brut, Path(cible)) if raison is not None else (brut,):
+            try:
+                f.unlink()
+            except OSError:
+                pass
+    return raison
 
 
-def produire(cands, nombre, dossier_lot, debut, duree, notes):
-    """Traite les candidats par vagues parallèles jusqu'à obtenir `nombre` extraits."""
+def _traiter(cand, cible, brut, debut, duree):
+    verifier_annulation()
+    fichier_audio = cand.get("fichier_audio")
+    if fichier_audio:
+        source = Path(fichier_audio)
+        if not source.is_file():
+            return f"fichier audio introuvable ({source})"
+    else:
+        source = None
+    url = cand.get("preview")
+    if source is None and cand.get("id") and (not url or lien_expire(url)):
+        url = api(f"/track/{cand['id']}").get("preview")
+    if source is None and (not url or not telecharger(url, brut)):
+        if not cand.get("id"):
+            return "lien d'extrait refusé"
+        url = api(f"/track/{cand['id']}").get("preview")     # lien expiré : on le redemande
+        if not url or not telecharger(url, brut):
+            return "extrait indisponible"
+    if source is None:
+        source = brut
+    mesures = verifier_audio(source)
+    mesures = mesures if isinstance(mesures, dict) else {}
+    # durée vraiment décodée : un MP3 tronqué annonce parfois 30 s pour 15 s de son (l'extrait finissait en silence)
+    total = mesures.get("duree")
+    if total is None:
+        total = duree_audio(source)
+    if cand.get("audio_local"):
+        # morceau complet : on saute un long silence du début (sinon l'extrait pouvait être muet) ; trop court pour
+        # ce départ, il commence plus tôt
+        debut = max(debut, silence_initial(mesures))
+        debut = max(0.0, min(debut, total - duree))
+    dispo = total - debut
+    if dispo < duree - TOLERANCE:
+        return f"extrait trop court ({max(dispo, 0):.1f} s disponibles)"
+    eff = min(duree, dispo)
+    decouper(source, cible, debut, eff, duree)
+    mesures = verifier_audio(cible)
+    mesures = mesures if isinstance(mesures, dict) else {}
+    obtenu = mesures.get("duree")
+    if obtenu is None:
+        obtenu = duree_audio(cible)
+    if obtenu < duree - TOLERANCE:
+        return f"extrait trop court après découpe ({obtenu:.1f} s)"
+    if mesures.get("max") is not None and mesures["max"] < SEUIL_SILENCE + 5:
+        return "extrait silencieux"
+    if part_de_silence(mesures, obtenu) > SILENCE_MAX:
+        return f"extrait trop silencieux ({part_de_silence(mesures, obtenu):.0%} de silence)"
+    return None
+
+
+def produire(cands, nombre, dossier_lot, debut, duree, notes, rejetes=None):
+    """Traite les candidats par vagues parallèles jusqu'à obtenir `nombre` extraits. La liste `rejetes`, si elle est
+    donnée, reçoit les candidats refusés (muets, abîmés, trop courts...)."""
     ok, suivant = [], 0
     with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(PARALLELE) as ex:
-        while len(ok) < nombre and suivant < len(cands):
-            vague = list(range(suivant, min(len(cands), suivant + nombre - len(ok))))
-            suivant = vague[-1] + 1
-            futurs = {i: ex.submit(traiter, cands[i], dossier_lot / f"c{i:04d}.mp3", tmp, debut, duree)
-                      for i in vague}
-            for i in vague:
-                raison = futurs[i].result()
-                verifier_annulation()
-                c = cands[i]
-                if raison is None:
-                    ok.append(i)
-                    afficher(f"  [{len(ok):02d}/{nombre}] OK")
-                else:
-                    afficher(f"  Rejeté : {c['artiste']} - {c['titre']} ({raison})")
-                    notes.append(f"Rejeté et remplacé : {c['artiste']} - {c['titre']} ({raison})")
+        futurs = {}
+        try:
+            while len(ok) < nombre and suivant < len(cands):
+                vague = list(range(suivant, min(len(cands), suivant + nombre - len(ok))))
+                suivant = vague[-1] + 1
+                futurs = {i: ex.submit(traiter, cands[i], dossier_lot / f"c{i:04d}.mp3", tmp, debut, duree)
+                          for i in vague}
+                for i in vague:
+                    raison = futurs[i].result()
+                    verifier_annulation()
+                    c = cands[i]
+                    if raison is None:
+                        ok.append(i)
+                        afficher(f"  [{len(ok):02d}/{nombre}] OK")
+                    else:
+                        afficher(f"  Rejeté : {c['artiste']} - {c['titre']} ({raison})")
+                        notes.append(f"Rejeté et remplacé : {c['artiste']} - {c['titre']} ({raison})")
+                        if rejetes is not None:
+                            rejetes.append(c)
+        except BaseException:
+            # « Annuler » : les téléchargements pas encore commencés ne partent plus (avant, toute la vague
+            # continuait en arrière-plan)
+            for f in futurs.values():
+                f.cancel()
+            raise
     ok.sort()
     retenus = []
     for n, i in enumerate(ok, 1):
         remplacer_fichier(dossier_lot / f"c{i:04d}.mp3", dossier_lot / f"{n:02d}.mp3")
         retenus.append(cands[i])
+    for reste in dossier_lot.glob("c[0-9][0-9][0-9][0-9].mp3"):     # jamais de fichier en trop dans le lot
+        reste.unlink(missing_ok=True)
     return retenus
 
 
 LEURRES_LOCAUX_MIN = 3   # dossier audio local : morceaux jamais joués, gardés comme fausses propositions
+EXTRAITS_MIN = 3         # une partie demande au moins 3 questions
 
 
 def reserver_leurres(cands, nombre, notes=None):
@@ -2150,14 +2571,17 @@ def reserver_leurres(cands, nombre, notes=None):
     return min(nombre, garde)
 
 
-def ajouter_leurres_audio(cands, retenus, notes):
+def ajouter_leurres_audio(cands, retenus, notes, exclus=()):
+    """Fausses propositions d'un dossier local : les morceaux non joués, sauf ceux refusés à la découpe (`exclus` :
+    avant, un fichier muet ou abîmé du dossier pouvait apparaître parmi les propositions)."""
     if not retenus or not any(c.get("audio_local") for c in retenus):
         return
+    refuses = {id(c) for c in exclus}
     champs = ("artiste", "titre", "reponse", "oeuvre", "interprete", "titre_court", "album", "genre",
               "annee", "composer", "langue", "pays", "audio_tags", "audio_local")
     utilises = {c.get("cle") for c in retenus}
     leurres = [{k: c[k] for k in champs if k in c}
-               for c in cands if c.get("audio_local") and c.get("cle") not in utilises]
+               for c in cands if c.get("audio_local") and c.get("cle") not in utilises and id(c) not in refuses]
     retenus[0]["audio_leurres"] = leurres
     if len(leurres) < 3:
         notes.append("Moins de trois morceaux locaux supplémentaires : certaines questions pourront avoir "
@@ -2179,42 +2603,63 @@ CHAMPS_LOT = ("id", "artiste", "titre", "reponse", "note", "famille", "oeuvre", 
               "audio_local", "audio_tags", "audio_leurres", "album", "genre", "annee", "composer", "langue", "pays")
 
 
-def ordonner_sans_voisins(items, cle, essais=500):
-    """Ordre (aléatoire) où deux éléments consécutifs n'ont jamais la même clé, ou None si impossible."""
+def voisins_semblables(a, b, cle_artiste, cle_famille):
+    """Même artiste, ou même famille (seulement si les deux en ont une : une famille absente n'est la même que
+    rien ; avant, tous les titres sans famille étaient « de la même famille », et l'ordre n'était jamais ajusté)."""
+    fa, fb = cle_famille(a), cle_famille(b)
+    return cle_artiste(a) == cle_artiste(b) or bool(fa and fa == fb)
+
+
+def ordonner_sans_artistes_et_familles(items, cle_artiste, cle_famille, essais=500):
+    """Ordre (aléatoire) où deux éléments consécutifs n'ont ni le même artiste ni la même famille, ou None si c'est
+    impossible."""
     for _ in range(essais):
         reste, res, prec = list(items), [], None
         random.shuffle(reste)
         while reste:
-            compte = Counter(cle(x) for x in reste)
-            possibles = [x for x in reste if cle(x) != prec]
+            possibles = [x for x in reste
+                         if prec is None or not voisins_semblables(x, prec, cle_artiste, cle_famille)]
             if not possibles:
                 break
-            limite = (len(reste) + 1) // 2        # une famille trop nombreuse doit passer en priorité
-            urgents = [x for x in possibles if compte[cle(x)] >= limite]
+            compte_artistes = Counter(cle_artiste(x) for x in reste)
+            compte_familles = Counter(cle_famille(x) for x in reste if cle_famille(x))
+            limite = (len(reste) + 1) // 2        # un artiste ou une famille trop nombreux doit passer en priorité
+            urgents = [x for x in possibles
+                       if compte_artistes[cle_artiste(x)] >= limite
+                       or (cle_famille(x) and compte_familles[cle_famille(x)] >= limite)]
             x = random.choice(urgents or possibles)
             reste.remove(x)
             res.append(x)
-            prec = cle(x)
+            prec = x
         if not reste:
             return res
     return None
 
 
-def alterner_familles(retenus, dossier, notes):
-    """Réordonne les extraits déjà découpés (01.mp3...) pour séparer les familles, puis renumérote."""
-    cle = lambda c: normaliser(c.get("famille") or "")
-    if all(cle(a) != cle(b) for a, b in zip(retenus, retenus[1:])):
+def alterner_artistes_et_familles(retenus, dossier, notes):
+    """Réordonne les extraits déjà découpés (01.mp3...) : jamais deux titres du même artiste ni de la même famille
+    à la suite, puis renumérote. Toujours appelé (toutes les sources), une fois les rejets remplacés."""
+    cle_a = lambda i: cle_artiste(retenus[i].get("artiste") or "")
+    cle_f = lambda i: normaliser(retenus[i].get("famille") or "")
+    indices = list(range(len(retenus)))
+    if not any(voisins_semblables(i, i + 1, cle_a, cle_f) for i in indices[:-1]):
         return retenus
-    ordre = ordonner_sans_voisins(list(range(len(retenus))), lambda i: cle(retenus[i]))
+    ordre = ordonner_sans_artistes_et_familles(indices, cle_a, cle_f)
+    quoi = "du même artiste ou de la même famille" if any(cle_f(i) for i in indices) else "du même artiste"
+    if ordre is None and any(cle_f(i) for i in indices):
+        ordre = ordonner_sans_artistes_et_familles(indices, cle_a, lambda i: "")
+        quoi = "du même artiste"
+        if ordre is not None:
+            notes.append("Impossible d'éviter deux titres de la même famille à la suite : une famille est trop "
+                         "représentée. Deux titres du même artiste ne se suivent jamais.")
     if ordre is None:
-        notes.append("Impossible d'éviter deux titres de la même famille à la suite : une famille est trop "
-                      "représentée dans la liste.")
+        notes.append("Impossible d'éviter deux titres du même artiste à la suite : un artiste est trop représenté.")
         return retenus
     for i in range(len(retenus)):
         remplacer_fichier(dossier / f"{i + 1:02d}.mp3", dossier / f"ancien_{i + 1:02d}.mp3")
     for n, i in enumerate(ordre, 1):
         remplacer_fichier(dossier / f"ancien_{i + 1:02d}.mp3", dossier / f"{n:02d}.mp3")
-    afficher("  Ordre ajusté : jamais deux titres de la même famille à la suite.")
+    afficher(f"  Ordre ajusté : jamais deux titres {quoi} à la suite.")
     return [retenus[i] for i in ordre]
 
 
@@ -2255,40 +2700,71 @@ def nom_archive(dossier, dest):
     return cible
 
 
+def recuperer_ancien(ancien, dest):
+    """Un ancien lot resté dans _travail (programme coupé en pleine installation, panne de courant) n'est jamais
+    effacé : il est rangé dans archives, où l'atelier le montre."""
+    if not ancien.exists():
+        return
+    if not any(f.is_file() and est_fichier_lot(f.name) for f in ancien.iterdir()):
+        shutil.rmtree(ancien, ignore_errors=True)
+        return
+    cible = nom_archive(ancien, dest)
+    try:
+        DOSSIER_ARCHIVES.mkdir(exist_ok=True)
+        os.replace(ancien, cible)
+        afficher(f"Lot d'une installation interrompue retrouvé et rangé dans : {cible}")
+    except OSError as e:
+        raise Erreur(f"Un ancien lot est resté dans {ancien} (installation interrompue) et n'a pas pu être rangé "
+                     f"dans archives ({e}). Déplacez-le à la main, puis relancez.")
+
+
 def installer(dossier_lot, dest, archiver=False):
     """Remplace l'ancien lot par le nouveau, sans rien casser si un fichier est verrouillé.
     Avec `archiver`, l'ancien lot (extraits, réponses, vidéo, jeu) est rangé dans archives au lieu d'être effacé.
     Renvoie le dossier d'archive, ou None."""
     dest.mkdir(exist_ok=True)
     ancien = DOSSIER_TRAVAIL / f"ancien_{dest.name}"
-    shutil.rmtree(ancien, ignore_errors=True)
+    recuperer_ancien(ancien, dest)
     ancien.mkdir(parents=True)
     anciens = [f for f in dest.iterdir() if f.is_file() and est_fichier_lot(f.name)]
     nouveaux = sorted(dossier_lot.iterdir())
     deplaces, installes = [], []
     try:
         for f in anciens:
+            verifier_annulation()
             os.replace(f, ancien / f.name)
             deplaces.append(f.name)
         for f in nouveaux:
+            verifier_annulation()
             os.replace(f, dest / f.name)
             installes.append(f.name)
-    except OSError as e:
-        # retour à l'état initial
-        for nom in installes:
-            try:
-                os.replace(dest / nom, dossier_lot / nom)
-            except OSError:
-                pass
-        for nom in deplaces:
-            try:
-                os.replace(ancien / nom, dest / nom)
-            except OSError:
-                pass
+    except BaseException as e:
+        # retour à l'état initial (aussi après Ctrl+C : avant, les anciens fichiers restaient dans _travail et
+        # étaient effacés au lancement suivant)
+        for nom in reversed(installes):
+            for essai in range(5):
+                try:
+                    os.replace(dest / nom, dossier_lot / nom)
+                    break
+                except OSError:
+                    if essai == 4:
+                        afficher(f"Rollback impossible pour {nom}.")
+                    time.sleep(0.1)
+        for nom in reversed(deplaces):
+            for essai in range(5):
+                try:
+                    os.replace(ancien / nom, dest / nom)
+                    break
+                except OSError:
+                    if essai == 4:
+                        afficher(f"Rollback impossible pour {nom}.")
+                    time.sleep(0.1)
         try:
             ancien.rmdir()          # seulement s'il est vide (tout a été remis en place)
         except OSError:
             pass
+        if not isinstance(e, OSError):
+            raise
         nom = Path(getattr(e, "filename", "") or "").name or "un fichier"
         raise FichierVerrouille(
             f"Impossible de remplacer {nom} dans {dest.name} : le fichier est utilisé par un autre "
@@ -2542,8 +3018,13 @@ def px(v):
 
 
 def pour_filtre(chemin):
-    """Chemin utilisable à l'intérieur d'un filtre ffmpeg (C: -> C\\:)."""
-    return "'" + str(chemin).replace("\\", "/").replace(":", "\\:").replace("'", "") + "'"
+    """Chemin utilisable à l'intérieur d'un filtre ffmpeg (C: -> C\\:), sans guillemets : deux niveaux
+    d'échappement, celui de l'option (\\ ' :) puis celui du graphe de filtres (\\ ' [ ] , ;). Avant, l'apostrophe
+    était retirée du chemin : un dossier « O'Neil » (compte Windows, dossier temporaire) empêchait toute vidéo."""
+    s = str(chemin).replace("\\", "/")
+    for c in "\\':":
+        s = s.replace(c, "\\" + c)
+    return "".join("\\" + c if c in "\\'[],;" else c for c in s)
 
 
 def police(nom):
@@ -2553,6 +3034,28 @@ def police(nom):
             if n and (d / n).exists():
                 return pour_filtre(d / n)
     raise Erreur("Aucune police trouvée dans " + str(DOSSIERS_POLICES[0]))
+
+
+# chinois, japonais, coréen : absents des polices des cartes (avant, le titre s'affichait en carrés vides).
+# Polices livrées avec Windows, puis avec macOS.
+POLICES_ASIE = [
+    (r"[\u1100-\u11ff\u3130-\u318f\uac00-\ud7af]", ["malgunbd.ttf", "malgun.ttf", "AppleSDGothicNeo.ttc"]),
+    (r"[\u3040-\u30ff]", ["YuGothB.ttc", "msgothic.ttc", "ヒラギノ角ゴシック W6.ttc", "Hiragino Sans GB.ttc"]),
+    (r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]", ["msyhbd.ttc", "msyh.ttc", "YuGothB.ttc", "Hiragino Sans GB.ttc"]),
+]
+
+
+def police_texte(contenu, nom):
+    """Police d'un texte de carte : `nom`, sauf pour un texte chinois, japonais ou coréen (si une police adaptée est
+    installée)."""
+    for motif, noms in POLICES_ASIE:
+        if re.search(motif, contenu or ""):
+            for n in noms:
+                for d in DOSSIERS_POLICES:
+                    if (d / n).exists():
+                        return pour_filtre(d / n)
+            break
+    return police(nom)
 
 
 EXT_VIDEOS = (".mp4", ".mov", ".webm")
@@ -2606,8 +3109,9 @@ def fichiers_video(duree):
 
 def ffmpeg(*args):
     verifier_annulation()
-    r = subprocess.run([OUTILS["ffmpeg"], "-hide_banner", "-loglevel", "error", "-y", *map(str, args)],
-                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+    # montage vidéo : « Annuler » arrête aussi l'encodage en cours (une séquence en 1440p prend du temps)
+    r = executer([OUTILS["ffmpeg"], "-hide_banner", "-loglevel", "error", "-y", *map(str, args)],
+                 3600, annulable=True, text=True, encoding="utf-8", errors="replace")
     if r.returncode != 0:
         raise Erreur("ffmpeg : " + (r.stderr.strip().splitlines() or ["erreur inconnue"])[-1])
 
@@ -2616,18 +3120,39 @@ def calque_texte(tmp, nom, contenu, fonte, taille, couleur, y):
     """Texte centré, lu depuis un fichier : aucun caractère du titre ne peut casser la commande."""
     f = Path(tmp) / f"{nom}.txt"
     f.write_text(contenu, encoding="utf-8")
-    return (f"drawtext=fontfile={police(fonte)}:textfile={pour_filtre(f)}:expansion=none:"
+    return (f"drawtext=fontfile={police_texte(contenu, fonte)}:textfile={pour_filtre(f)}:expansion=none:"
             f"fontsize={taille}:fontcolor={couleur}:x=(w-text_w)/2:y={y}")
 
 
+def largeur_visuelle(texte):
+    """Longueur en caractères « moyens » : un caractère chinois, japonais ou coréen en occupe deux."""
+    return sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in texte)
+
+
+def ajuster_ligne(texte, taille_max, taille_min, largeur, facteur):
+    """(texte, taille) : même calcul de taille qu'avant (largeur / (facteur × longueur)), mais la longueur compte
+    double les caractères larges ; si le texte déborde encore à la taille minimale, il est raccourci avec « … »
+    (avant, il sortait de l'image)."""
+    taille = max(taille_min, min(taille_max, int(largeur / (facteur * max(largeur_visuelle(texte), 1)))))
+    place = int(largeur / (facteur * taille))
+    if largeur_visuelle(texte) > place:
+        while texte and largeur_visuelle(texte) + 1 > place:
+            texte = texte[:-1]
+        texte = texte.rstrip(" ,;:-") + "…"
+    return texte, taille
+
+
 def couper_titre(titre):
+    large = largeur_visuelle(titre) / max(len(titre), 1)     # 2 pour un titre tout en caractères larges
     for largeur in (22, 28, 34, 42):
-        lignes = textwrap.wrap(titre, largeur) or [titre]
+        lignes = textwrap.wrap(titre, max(8, int(largeur / large))) or [titre]
         if len(lignes) <= 2:
             break
-    lignes = lignes[:3]
-    taille = max(px(52), min(px(112), int(px(1500) / (0.58 * max(len(l) for l in lignes)))))
-    return lignes, taille
+    if len(lignes) > 3:                     # au-delà de 3 lignes, la coupure se voit (« … ») au lieu d'un titre tronqué
+        lignes = lignes[:3]
+        lignes[2] = lignes[2].rstrip(" ,;:-") + "…"
+    _, taille = ajuster_ligne(max(lignes, key=largeur_visuelle), px(112), px(46), px(1500), 0.58)
+    return [ajuster_ligne(l, taille, taille, px(1500), 0.58)[0] for l in lignes], taille
 
 
 def fond_youtube(fond, sortie):
@@ -2642,8 +3167,8 @@ def carte_reponse(n, grand, moyen, petit, fond_png, sortie, tmp):
     """grand : titre (ou œuvre) ; moyen : artiste (ou « titre ») ; petit : interprète, facultatif."""
     lignes, taille = couper_titre(grand)
     hl = int(taille * 1.12)
-    t_moy = max(px(34), min(px(58), int(px(1700) / (0.52 * max(len(moyen), 1)))))  # texte long : plus petit
-    t_pet = max(px(28), min(px(40), int(px(1700) / (0.5 * max(len(petit or ""), 1)))))
+    moyen, t_moy = ajuster_ligne(moyen, px(58), px(34), px(1700), 0.52)   # texte long : plus petit, puis « … »
+    petit, t_pet = ajuster_ligne(petit, px(40), px(28), px(1700), 0.5) if petit else (petit, px(40))
     bloc = px(100) + len(lignes) * hl + px(30) + t_moy + (px(22) + t_pet if petit else 0)
     y0 = (VIDEO_H - bloc) // 2
     y_titre = y0 + px(100)
@@ -2747,8 +3272,8 @@ MARQUE_FOND_INCLUS = "blindtest:fond-inclus"
 
 def fond_inclus(video):
     """Les décomptes créés par ce script portent une marque : ils contiennent déjà le fond."""
-    r = subprocess.run([OUTILS["ffprobe"], "-v", "error", "-show_entries", "format_tags=comment",
-                        "-of", "default=nw=1:nk=1", str(video)], capture_output=True, text=True)
+    r = executer([OUTILS["ffprobe"], "-v", "error", "-show_entries", "format_tags=comment",
+                  "-of", "default=nw=1:nk=1", str(video)], 60, text=True)
     return r.stdout.strip() == MARQUE_FOND_INCLUS
 
 
@@ -2980,73 +3505,6 @@ def monter_video(retenus, dossier_lot, duree, notes, sortie=None, slides=True):
     afficher(f"  Vidéo prête ({total // 60} min {total % 60:02d} s)")
 
 
-# ---------- CapCut (lecture seule : le script ne modifie jamais les projets) ----------
-
-CAPCUT_PROJETS = Path(os.environ.get("LOCALAPPDATA", "")) / "CapCut" / "User Data" / "Projects" / "com.lveditor.draft"
-
-
-def capcut_ouvert():
-    if os.name != "nt":
-        return False
-    try:
-        r = subprocess.run(["tasklist", "/FI", "IMAGENAME eq CapCut.exe", "/NH"],
-                           capture_output=True, text=True, errors="replace", timeout=10)
-        return "capcut.exe" in r.stdout.lower()
-    except (OSError, subprocess.SubprocessError):
-        return False
-
-
-def chemin_comparable(p):
-    return os.path.normcase(os.path.normpath(str(p)))
-
-
-def projets_capcut(dossier):
-    """Projets CapCut qui utilisent des sons du dossier : {nom du projet: {noms de fichiers}}."""
-    trouves = {}
-    try:
-        meta = json.loads((CAPCUT_PROJETS / "root_meta_info.json").read_text(encoding="utf-8"))
-        brouillons = meta.get("all_draft_store", [])
-    except (OSError, ValueError):
-        return trouves
-    cible = chemin_comparable(dossier)
-    for b in brouillons:
-        try:
-            d = json.loads(Path(b["draft_json_file"]).read_text(encoding="utf-8"))
-        except (OSError, ValueError, KeyError, TypeError):
-            continue
-        for a in d.get("materials", {}).get("audios", []):
-            chemin = a.get("path") or ""
-            if chemin and chemin_comparable(Path(chemin).parent) == cible:
-                trouves.setdefault(b.get("draft_name", "?"), set()).add(Path(chemin).name)
-    return trouves
-
-
-def verifier_capcut_avant(interactif):
-    if not capcut_ouvert():
-        return
-    afficher("\nCapCut est ouvert. Si le projet du blind test est ouvert, CapCut risque de garder "
-             "les anciens sons en mémoire.")
-    if interactif:
-        input("Fermez le projet (ou CapCut), puis appuyez sur Entrée pour continuer... ")
-    else:
-        afficher("Pensez à fermer puis rouvrir le projet dans CapCut après ce lancement.")
-
-
-def bilan_capcut(dest, nb_produits):
-    projets = projets_capcut(dest)
-    if not projets:
-        afficher(f"\nAucun projet CapCut n'utilise encore le dossier {dest.name}. Pour créer le modèle : "
-                 f"dans CapCut, Importer > choisissez les fichiers de {dest}.")
-        return
-    produits = {f"{n:02d}.mp3" for n in range(1, nb_produits + 1)}
-    for nom, fichiers in sorted(projets.items()):
-        afficher(f"\nCapCut : ouvrez le projet « {nom} » pour retrouver les nouveaux sons.")
-        manquants = sorted(f for f in fichiers if re.fullmatch(r"\d+\.mp3", f) and f not in produits)
-        if manquants:
-            afficher(f"  Attention : ce projet utilise {', '.join(manquants)}, absents de ce lot "
-                     "(CapCut les affichera comme médias manquants).")
-
-
 # ---------- Historique ----------
 
 def lire_historique():
@@ -3138,15 +3596,29 @@ def debut_du_lot(dest):
     return float(m.group(1).replace(",", ".")) if m else 0.0
 
 
+def longueur_du_lot(dest, n, duree, debut):
+    """Longueur des fichiers du lot (devinette + suite pendant la réponse), mesurée sur un autre extrait : un lot local
+    a des fichiers de duree + 5 s ; un extrait Deezer remplaçant de 30 s y allongeait toutes les cartes réponses."""
+    for m in [m for m in range(1, 1000) if m != n][:3]:
+        f = dest / f"{m:02d}.mp3"
+        if f.exists():
+            mesure = duree_audio(f)
+            if mesure > 0:
+                return max(float(duree), min(round(mesure, 1), DUREE_PREVIEW - debut))
+    return DUREE_PREVIEW - debut if musique_continue(duree) else duree
+
+
 def remplacer_extrait(dest, n, cand, duree, oeuvre=False):
-    """Remplace l'extrait n° n par un autre morceau Deezer (même départ, même longueur que le reste du lot)."""
+    """Remplace l'extrait n° n par un autre morceau Deezer (même départ, même longueur que le reste du lot).
+    Tout ou rien : le nouveau son n'est en place que si lot.json et reponses.txt le décrivent aussi. La vidéo n'est
+    pas refaite ici (l'atelier la signale « à refaire ») : elle n'est jamais effacée."""
     with verrou_generation():
         verifier_outils()
         retenus = json.loads((dest / "lot.json").read_text(encoding="utf-8"))
         if not 1 <= n <= len(retenus):
             raise Erreur(f"Pas de question n° {n} dans ce lot.")
         debut = min(debut_du_lot(dest), debut_maxi(duree))    # lot local : départ choisi dans un morceau complet
-        longueur = DUREE_PREVIEW - debut if musique_continue(duree) else duree
+        longueur = longueur_du_lot(dest, n, duree, debut)
         DOSSIER_TRAVAIL.mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir=DOSSIER_TRAVAIL) as tmp:
             cible = Path(tmp) / f"{n:02d}.mp3"
@@ -3156,7 +3628,8 @@ def remplacer_extrait(dest, n, cand, duree, oeuvre=False):
                 raise Erreur(f"Extrait impossible pour ce morceau : {raison}. Choisissez-en un autre.")
             nouveau = {k: cand.get(k) for k in ("id", "artiste", "titre")}
             nouveau["reponse"] = f"{cand['artiste']} - {cand['titre']}"
-            for k in ("note", "famille"):              # langue et famille d'une liste : elles restent
+            # langue et famille d'une liste restent ; les fausses propositions d'un dossier local aussi
+            for k in ("note", "famille", "audio_leurres"):
                 if retenus[n - 1].get(k):
                     nouveau[k] = retenus[n - 1][k]
             if oeuvre:
@@ -3165,19 +3638,45 @@ def remplacer_extrait(dest, n, cand, duree, oeuvre=False):
                     identifier_oeuvre(nouveau, {})
                 except (Erreur, Introuvable):
                     pass
+            nouveaux = list(retenus)
+            nouveaux[n - 1] = {k: v for k, v in nouveau.items() if v is not None}
+            son = dest / f"{n:02d}.mp3"
+            sauvegarde = Path(tmp) / "ancien.mp3"
+            anciens_textes = {f: (dest / f).read_bytes() for f in ("lot.json", "reponses.txt") if (dest / f).exists()}
+            if son.exists():
+                shutil.copy2(son, sauvegarde)
             try:
-                os.replace(cible, dest / f"{n:02d}.mp3")
+                remplacer_fichier(cible, son)
             except OSError:
-                raise FichierVerrouille(f"{n:02d}.mp3 est ouvert dans un autre programme (lecteur, CapCut ?) : "
+                raise FichierVerrouille(f"{n:02d}.mp3 est ouvert dans un autre programme : "
                                         "fermez-le puis réessayez.")
+            try:
+                reecrire_reponses(dest, nouveaux)
+            except BaseException as e:
+                # lot.json ou reponses.txt bloqué : on remet l'ancien son et les anciennes réponses, sinon le quiz
+                # annoncerait l'ancienne réponse sur le nouveau son
+                for f, contenu in anciens_textes.items():
+                    try:
+                        (dest / f).write_bytes(contenu)
+                    except OSError:
+                        pass
+                try:
+                    if sauvegarde.exists():
+                        remplacer_fichier(sauvegarde, son)
+                except OSError:
+                    pass
+                if isinstance(e, OSError):
+                    raise FichierVerrouille(f"lot.json ou reponses.txt est ouvert dans un autre programme : la "
+                                            f"question {n:02d} n'a pas été remplacée. Fermez-le puis réessayez.")
+                raise
         try:
             DOSSIER_TRAVAIL.rmdir()
         except OSError:
             pass
-        retenus[n - 1] = {k: v for k, v in nouveau.items() if v is not None}
-        reecrire_reponses(dest, retenus)
-        afficher(f"Question {n:02d} remplacée : {texte_reponse(retenus[n - 1])}")
-        return retenus[n - 1]
+        if next(dest.glob("*.mp4"), None):
+            afficher("La vidéo contient encore l'ancien extrait : refaites-la pour la mettre à jour.")
+        afficher(f"Question {n:02d} remplacée : {texte_reponse(nouveaux[n - 1])}")
+        return nouveaux[n - 1]
 
 
 def garder_essai(essai, dest):
@@ -3192,8 +3691,8 @@ def garder_essai(essai, dest):
         try:
             os.replace(essai, provisoire)
         except OSError:
-            raise FichierVerrouille(f"Un fichier de {essai.name} est ouvert dans un autre programme (lecteur audio, "
-                                    "CapCut ?) : fermez-le puis réessayez.")
+            raise FichierVerrouille(f"Un fichier de {essai.name} est ouvert dans un autre programme "
+                                    "(lecteur audio ?) : fermez-le puis réessayez.")
         try:
             reecrire_reponses(provisoire, retenus, entete)
             archive = installer(provisoire, dest, archiver=True)
@@ -3259,10 +3758,10 @@ def _video_seule(duree, nom, oeuvres, slides, dest):
             for ancienne in dest.glob("*.mp4"):     # une seule vidéo par dossier
                 if ancienne.name != nom_video(nom):
                     ancienne.unlink()
-            os.replace(provisoire, dest / nom_video(nom))
+            remplacer_fichier(provisoire, dest / nom_video(nom))
         except OSError:
             raise Erreur(f"Impossible de remplacer la vidéo dans {dest} : le fichier est ouvert dans un "
-                         "autre programme (lecteur vidéo, CapCut ?). Fermez-le puis relancez.")
+                         "autre programme (lecteur vidéo ?). Fermez-le puis relancez.")
     finally:
         provisoire.unlink(missing_ok=True)
         try:
@@ -3274,16 +3773,17 @@ def _video_seule(duree, nom, oeuvres, slides, dest):
 
 
 def annuler_dernier():
-    h = lire_historique()
-    if not h["lancements"]:
-        afficher("L'historique est vide : rien à annuler.")
-        return
-    l = h["lancements"].pop()
-    ecrire_historique(h)
-    format_ = f"{l['duree']} s" if l.get("duree") else f"option {l.get('option')}"
-    afficher(f"Lancement annulé : {l['date']}, {format_}, {l['source']} "
-             f"({len(l['titres'])} titres libérés).")
-    afficher("Remarque : les fichiers audio déjà générés ne sont pas modifiés.")
+    with verrou_generation():
+        h = lire_historique()
+        if not h["lancements"]:
+            afficher("L'historique est vide : rien à annuler.")
+            return
+        l = h["lancements"].pop()
+        ecrire_historique(h)
+        format_ = f"{l['duree']} s" if l.get("duree") else f"option {l.get('option')}"
+        afficher(f"Lancement annulé : {l['date']}, {format_}, {l['source']} "
+                 f"({len(l['titres'])} titres libérés).")
+        afficher("Remarque : les fichiers audio déjà générés ne sont pas modifiés.")
 
 
 # ---------- Programme principal ----------
@@ -3299,9 +3799,16 @@ def reglages(**valeurs):
     return args
 
 
+def appliquer_graine(args):
+    """--graine N (option cachée) : même tirage d'une fois sur l'autre, pour reproduire un problème."""
+    if getattr(args, "graine", None) is not None:
+        random.seed(args.graine)
+
+
 def lancer(args, interactif=False):
     """Fabrique un lot. Renvoie un résumé (dossier, nombre d'extraits, vidéo, problèmes signalés...)."""
     with verrou_generation():
+        appliquer_graine(args)
         return _lancer(args, interactif)
 
 
@@ -3344,10 +3851,7 @@ def selectionner(args, nombre, bloques, notes):
     elif getattr(args, "youtube", None):
         cands, source = source_youtube(args.youtube, nombre, bloques, args, notes)
     elif getattr(args, "deezer_favoris", None):
-        pistes = deezer_lire_favoris(nombre * 2)
-        lignes = [f"{p.get('artist', {}).get('name', '')} - {p.get('title', '')}" for p in pistes
-                  if p.get("title")]
-        cands, source = source_lignes(lignes, "favoris Deezer", nombre, bloques, args, notes)
+        cands, source = source_favoris(nombre, bloques, args, notes)
     elif args.theme:
         cands, source = source_theme(args.theme, nombre, bloques, args, notes)
     elif getattr(args, "deezer_playlist", None):
@@ -3381,11 +3885,13 @@ def entete_lancement(args, duree, nombre, debut):
 
 def apercu(args):
     """Aperçu de la page web : les titres qui seraient retenus (puis les remplaçants), sans rien télécharger."""
+    appliquer_graine(args)
     duree, nombre, debut, longueur = parametres(args)
     bloques = entete_lancement(args, duree, nombre, debut)
     notes = []
     cands, source = selectionner(args, nombre, bloques, notes)
     nombre = reserver_leurres(cands, nombre, notes)
+    noter_limite_artistes(cands[:nombre], args.max_artiste, notes)
     return {"cands": cands, "source": source, "notes": notes, "details": getattr(args, "_details", None),
             "nombre": nombre, "duree": duree}
 
@@ -3403,26 +3909,33 @@ def _fabriquer(args, interactif):
         notes = []
         cands, source = selectionner(args, nombre, bloques, notes)
 
+    voulu = nombre
     nombre = reserver_leurres(cands, nombre, notes)
     afficher(f"\nTéléchargement et découpe ({PARALLELE} à la fois)...")
-    dest = BASE / (f"essai_{duree}s" if args.essai else f"extraits_{duree}s")  # l'essai ne touche pas au montage
+    dest = BASE / (f"essai_{duree}s" if args.essai else f"extraits_{duree}s")  # l'essai ne touche pas au lot officiel
     dossier_lot = DOSSIER_TRAVAIL / f"nouveau_{dest.name}"
     shutil.rmtree(dossier_lot, ignore_errors=True)
     dossier_lot.mkdir(parents=True)
     try:
-        retenus = produire(cands, nombre, dossier_lot, debut, longueur, notes)
+        rejetes = []
+        retenus = produire(cands, nombre, dossier_lot, debut, longueur, notes, rejetes=rejetes)
         if not retenus:
             raise Erreur("Aucun extrait n'a pu être produit (voir les messages ci-dessus).")
+        if len(retenus) < min(EXTRAITS_MIN, voulu):
+            # avant : un blind test d'un seul extrait remplaçait l'ancien (rangé aux archives) et ne pouvait pas être joué
+            raise Erreur(f"Seulement {len(retenus)} extrait(s) utilisable(s) pour {voulu} demandé(s) : trop peu pour "
+                         f"jouer (au moins {EXTRAITS_MIN}). Rien n'a été remplacé. Ajoutez des titres à la source, ou "
+                         "assouplissez les critères (sans répétition, titres par artiste...).")
         if len(retenus) < nombre:
             msg = (f"ATTENTION : seulement {len(retenus)} extraits produits sur {nombre} demandés "
                    "(pas assez de titres disponibles).")
             afficher("\n" + msg)
             notes.insert(0, msg)
-        ajouter_leurres_audio(cands, retenus, notes)
+        noter_limite_artistes(retenus, args.max_artiste, notes)
 
         verifier_annulation()
-        if any(c.get("famille") for c in retenus):
-            retenus = alterner_familles(retenus, dossier_lot, notes)
+        retenus = alterner_artistes_et_familles(retenus, dossier_lot, notes)
+        ajouter_leurres_audio(cands, retenus, notes, exclus=rejetes)
         if oeuvres_par_defaut(args, source):
             enrichir_oeuvres(retenus, notes)
         ecrire_lot(retenus, dossier_lot)
@@ -3454,8 +3967,6 @@ def _fabriquer(args, interactif):
                 "\n".join([f"Blind test du {date} — {source}", ""] + notes) + "\n", encoding="utf-8")
 
         verifier_annulation()          # dernier moment où l'on peut encore arrêter sans rien toucher
-        if not args.essai:
-            verifier_capcut_avant(interactif)
         archive = None
         while True:
             try:
@@ -3484,7 +3995,20 @@ def _fabriquer(args, interactif):
             "titres": [{"cle": c["cle"], "artiste": c["artiste"], "titre": c["titre"], "id": c.get("id")}
                        for c in retenus]})
         historique["lancements"] = historique["lancements"][-100:]
-        ecrire_historique(historique)
+        try:
+            ecrire_historique(historique)
+        except (OSError, ValueError) as e:
+            # le nouveau blind test est installé et complet : on le garde (le défaire pouvait échouer à son tour et
+            # annonçait « lot annulé » même quand il restait en place) ; seul l'historique manque
+            msg = (f"Historique impossible à enregistrer ({e}) : les titres de ce blind test pourront ressortir aux "
+                   "prochains lancements.")
+            afficher("\nAttention : " + msg)
+            notes.append(msg)
+            try:
+                with open(dest / "problemes.txt", "a", encoding="utf-8") as f:
+                    f.write(msg + "\n")
+            except OSError:
+                pass
 
     afficher(f"\nTerminé : {len(retenus)} extraits dans {dest}")
     afficher(f"Réponses : {dest / 'reponses.txt'}")
@@ -3493,11 +4017,8 @@ def _fabriquer(args, interactif):
     if notes:
         afficher(f"Problèmes signalés : {dest / 'problemes.txt'}")
     if args.essai:
-        afficher("Mode essai : l'historique n'a pas été modifié et le dossier du montage n'a pas été touché.")
-    else:
-        bilan_capcut(dest, len(retenus))
-        afficher("Si CapCut affiche encore un ancien son ou une ancienne forme d'onde : fermez puis "
-                 "rouvrez le projet.")
+        afficher(f"Mode essai : l'historique n'a pas été modifié et {dest.name.replace('essai_', 'extraits_')} "
+                 "n'a pas été touché.")
     video = dest / nom_video(args.nom)
     return {"dossier": dest, "duree": duree, "nombre": len(retenus), "demandes": nombre, "source": source,
             "video": video if video.exists() else None, "archive": archive, "notes": notes}
@@ -3596,7 +4117,7 @@ def menu(args):
             except ValueError:
                 pass
             afficher("  Réponse non valide.")
-    if args.liste or args.spotify or args.youtube or args.deezer_favoris or args.audio_dir:
+    if args.liste or args.spotify or args.youtube or args.audio_dir:      # favoris Deezer : toujours tirés au sort
         args.melanger = demander("Mélanger l'ordre des titres de la liste ? (o/N) : ",
                                  defaut="n").lower().startswith("o")
     fond, decompte, erreur = fichiers_video(args.duree)
@@ -3614,6 +4135,27 @@ def menu(args):
     args.essai = demander("Mode essai (dossier essai_..., sans historique) ? (o/N) : ",
                           defaut="n").lower().startswith("o")
     lancer(args, interactif=True)
+
+
+def entier_positif(valeur):
+    nombre = int(valeur)
+    if nombre < 1:
+        raise argparse.ArgumentTypeError("la valeur doit être un entier supérieur ou égal à 1")
+    return nombre
+
+
+def pourcentage(valeur):
+    nombre = float(valeur)
+    if nombre < 1 or nombre > 100:
+        raise argparse.ArgumentTypeError("la valeur doit être comprise entre 1 et 100")
+    return nombre
+
+
+def entier_naturel(valeur):
+    nombre = int(valeur)
+    if nombre < 0:
+        raise argparse.ArgumentTypeError("la valeur doit être un entier positif ou nul")
+    return nombre
 
 
 def analyseur():
@@ -3639,10 +4181,11 @@ def analyseur():
     p.add_argument("--annuler", action="store_true", help="annuler le dernier lancement de l'historique")
     p.add_argument("--debut", type=float, default=0,
                    help="décalage de départ en s : dans l'extrait Deezer, ou jusqu'à 120 s dans un morceau local")
-    p.add_argument("--max-artiste", type=int, default=2, help="titres max par artiste (défaut 2)")
-    p.add_argument("--top", type=float, default=50, help="garder les X %% plus populaires (défaut 50)")
-    p.add_argument("--blocage", type=int, default=2, help="lancements pendant lesquels un titre est bloqué (défaut 2)")
-    p.add_argument("--nombre", type=int, help="forcer le nombre d'extraits (tests)")
+    p.add_argument("--max-artiste", type=entier_positif, default=2, help="titres max par artiste (défaut 2)")
+    p.add_argument("--top", type=pourcentage, default=50, help="garder les X %% plus populaires (défaut 50)")
+    p.add_argument("--blocage", type=entier_naturel, default=2,
+                    help="lancements pendant lesquels un titre est bloqué (défaut 2)")
+    p.add_argument("--nombre", type=entier_positif, help="forcer le nombre d'extraits (tests)")
     p.add_argument("--sans-slides", dest="slides", action="store_false",
                    help="ne pas ajouter les slides d'intro et de fin à la vidéo")
     p.add_argument("--sans-video", dest="video", action="store_false",
@@ -3657,6 +4200,7 @@ def analyseur():
                    help="liste / Spotify : écarter les titres utilisés lors des derniers lancements "
                         "(pour découper une grande playlist en plusieurs vidéos)")
     p.add_argument("--sans-cache", action="store_true", help="ignorer le cache des playlists")
+    p.add_argument("--graine", type=int, help=argparse.SUPPRESS)      # tirage reproductible (diagnostic)
     return p
 
 
@@ -3704,7 +4248,8 @@ def main():
         afficher(f"\nERREUR : {e}")
         code = 1
     except KeyboardInterrupt:
-        afficher("\nInterrompu : les anciens fichiers et l'historique n'ont pas été modifiés.")
+        afficher("\nInterrompu : si le nouveau lot n'était pas encore installé, les anciens fichiers et l'historique "
+                 "n'ont pas été modifiés.")
         code = 1
     except Exception as e:
         afficher(f"\nERREUR inattendue : {type(e).__name__} : {e}")

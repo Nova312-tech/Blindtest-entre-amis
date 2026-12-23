@@ -334,9 +334,10 @@ class JeuTests(unittest.TestCase):
                 moi = partie.etat("a")["moi"]
                 self.assertEqual([p["id"] for p in moi["pouvoirs"]],
                                  ["tomate", "brouillard", "ecran_cinema"])
-                self.assertEqual([c["jeton"] for c in moi["cibles"]], ["c"])
-                self.assertFalse(partie.choisir_pouvoir("a", "brouillard", "b"))
-                self.assertTrue(partie.choisir_pouvoir("a", "brouillard", "c"))
+                # les autres téléphones ne reçoivent qu'un identifiant public, jamais le jeton
+                self.assertEqual(moi["cibles"], [{"id": jeu.identifiant_public("c"), "pseudo": "Chloé"}])
+                self.assertFalse(partie.choisir_pouvoir("a", "brouillard", jeu.identifiant_public("b")))
+                self.assertTrue(partie.choisir_pouvoir("a", "brouillard", jeu.identifiant_public("c")))
 
     def test_pouvoir_et_cible_en_attente_sont_restaurees_apres_reprise(self):
         with tempfile.TemporaryDirectory() as temporaire:

@@ -122,6 +122,31 @@ class PropositionsTests(unittest.TestCase):
 
 
 class PartieTests(unittest.TestCase):
+    def test_joueur_absent_ne_declenche_pas_de_pouvoir(self):
+        qs = [question(), question(n=2)]
+        with PartieDeTest(qs) as t:
+            p = t.partie(qs)
+            (a,) = inscrire(p, "Absent")
+            p.lancer_question(0)
+            p.vus[a] = time.monotonic() - jeu.PRESENCE_MAX - 1
+            with p.verrou:
+                p._reveler()
+            self.assertTrue(p.joueurs[a]["dernier"]["absent"])
+            self.assertEqual(p.joueurs[a]["rates_consecutifs"], 0)
+            self.assertFalse(p.joueurs[a]["pouvoir_charge"])
+            p.minuteur.cancel()
+
+    def test_sauvegarde_malformed_is_rejected(self):
+        with tempfile.TemporaryDirectory() as temporaire:
+            dossier = Path(temporaire)
+            lot = dossier / "lot.json"
+            lot.write_text(json.dumps([{"id": "1"}]), encoding="utf-8")
+            fichier = dossier / "partie.json"
+            fichier.write_text(json.dumps({"dossier": str(dossier), "empreinte": "pas-une-liste",
+                                           "questions": [], "joueurs": {}}), encoding="utf-8")
+            with patch.object(jeu, "FICHIER_PARTIE", fichier):
+                self.assertIsNone(jeu.lire_sauvegarde())
+
     def test_joueur_retire_en_pleine_question_n_est_plus_attendu(self):
         with PartieDeTest([question()]) as t:
             p = t.partie([question()])
@@ -196,6 +221,77 @@ class PartieTests(unittest.TestCase):
 
 
 class FabricationTests(unittest.TestCase):
+    def test_arguments_nombre_top_blocage_sont_bornes(self):
+        analyseur = bt.analyseur()
+        for option in ("--nombre", "--top", "--blocage"):
+            valeur = "-1" if option != "--top" else "101"
+            with self.assertRaises(SystemExit):
+                analyseur.parse_args([option, valeur])
+
+    def test_alternance_combinee_evite_artistes_et_familles(self):
+        retenus = [
+            {"artiste": "A", "titre": "1", "famille": "X"},
+            {"artiste": "A", "titre": "2", "famille": "X"},
+            {"artiste": "B", "titre": "3", "famille": "Y"},
+            {"artiste": "C", "titre": "4", "famille": "Z"},
+        ]
+        random.seed(3)
+        ordre = bt.ordonner_sans_artistes_et_familles(
+            list(range(len(retenus))),
+            lambda i: bt.normaliser(retenus[i]["artiste"]),
+            lambda i: bt.normaliser(retenus[i]["famille"]),
+        )
+        self.assertIsNotNone(ordre)                       # A1 B A2 C existe : avant, le test passait sans rien vérifier
+        candidats = [retenus[i] for i in ordre]
+        self.assertTrue(all(a["artiste"] != b["artiste"] for a, b in zip(candidats, candidats[1:])))
+        self.assertTrue(all(a["famille"] != b["famille"] for a, b in zip(candidats, candidats[1:])))
+        # titres sans famille : jamais considérés « de la même famille » entre eux
+        sans = [{"artiste": "A"}, {"artiste": "B"}, {"artiste": "C"}]
+        self.assertEqual(bt.alterner_artistes_et_familles(sans, Path("."), []), sans)
+
+    def test_titres_sont_diversifies_par_artiste_dans_les_listes(self):
+        candidats = [
+            {"artiste": "A", "titre": "A1"},
+            {"artiste": "A", "titre": "A2"},
+            {"artiste": "A", "titre": "A3"},
+            {"artiste": "B", "titre": "B1"},
+            {"artiste": "C", "titre": "C1"},
+        ]
+        # même règle pour toutes les sources : au plus 2 titres par artiste, dans l'ordre de la liste
+        diversifies = bt.diversifier_artistes(candidats, 2)
+        self.assertEqual([c["titre"] for c in diversifies], ["A1", "A2", "B1", "C1"])
+        # source trop peu variée pour le nombre demandé : le titre en trop revient, en dernier recours
+        self.assertEqual([c["titre"] for c in bt.diversifier_artistes(candidats, 2, besoin=5)],
+                         ["A1", "A2", "B1", "C1", "A3"])
+        self.assertEqual(len(bt.diversifier_artistes(candidats, 2, besoin=4)), 4)
+
+    def test_selection_deezer_ne_met_plus_tous_les_titres_d_un_artiste_ensemble(self):
+        pool = [
+            {"cle": "a|a1", "artiste": "A", "titre": "A1", "rank": 4},
+            {"cle": "a|a2", "artiste": "A", "titre": "A2", "rank": 3},
+            {"cle": "b|b1", "artiste": "B", "titre": "B1", "rank": 2},
+            {"cle": "c|c1", "artiste": "C", "titre": "C1", "rank": 1},
+        ]
+        # c'est l'ordre final des extraits (après les rejets) qui sépare deux titres du même artiste
+        random.seed(5)
+        for _ in range(20):
+            choix = bt.candidats(pool, set(), 100, 2)
+            with tempfile.TemporaryDirectory() as temporaire:
+                dossier = Path(temporaire)
+                for n, c in enumerate(choix, 1):
+                    (dossier / f"{n:02d}.mp3").write_text(c["titre"], encoding="utf-8")
+                ordre = bt.alterner_artistes_et_familles(choix, dossier, [])
+                artistes = [p["artiste"] for p in ordre]
+                self.assertTrue(all(a != b for a, b in zip(artistes, artistes[1:])), artistes)
+                # chaque son suit sa réponse
+                self.assertEqual([(dossier / f"{n:02d}.mp3").read_text(encoding="utf-8")
+                                  for n in range(1, len(ordre) + 1)], [c["titre"] for c in ordre])
+
+    def test_max_artiste_refuse_zero_et_les_valeurs_negatives(self):
+        for valeur in ("0", "-1"):
+            with self.assertRaises(Exception):
+                bt.entier_positif(valeur)
+
     def test_remplacement_de_fichier_reessaie_si_windows_le_bloque(self):
         with tempfile.TemporaryDirectory() as temporaire:
             source, cible = Path(temporaire) / "a.tmp", Path(temporaire) / "a.json"

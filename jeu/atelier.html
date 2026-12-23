@@ -469,6 +469,8 @@ async function rendreSpotify() {
     $("etatSpotify").textContent = "Configurez le Spotify Client ID, puis ouvrez la page d’autorisation.";
   } else if (s.connecte) {
     $("etatSpotify").textContent = "Spotify connecté. Vos playlists privées et vos favoris sont disponibles.";
+  } else if (s.erreur) {
+    $("etatSpotify").textContent = `La dernière connexion a échoué : ${s.erreur} Cliquez de nouveau sur « Se connecter ».`;
   } else {
     $("etatSpotify").textContent = "Spotify configuré. Cliquez sur « Se connecter ».";
   }
@@ -537,6 +539,8 @@ async function rendreDeezer() {
     $("etatDeezer").textContent = "Configurez l’Application ID et la clé secrète Deezer.";
   } else if (d.connecte) {
     $("etatDeezer").textContent = "Deezer connecté. Vos favoris et playlists sont disponibles.";
+  } else if (d.erreur) {
+    $("etatDeezer").textContent = `La dernière connexion a échoué : ${d.erreur} Cliquez de nouveau sur « Se connecter ».`;
   } else {
     $("etatDeezer").textContent = "Deezer configuré. Cliquez sur « Se connecter ».";
   }
@@ -669,6 +673,8 @@ function detecter(t) {
   const lien = /^https?:\/\//.test(b) ? b : /^(www\.|[a-z0-9-]+(\.[a-z0-9-]+)+\/)/.test(b) && !/\s/.test(b) ? `https://${b}` : "";
   let hote = "";
   try { hote = lien ? new URL(lien).hostname.toLowerCase() : ""; } catch {}
+  if (/^spotify:(aimes|recent|recommandations)$/.test(b))
+    return { type: "spotify_compte", texte: "Titres du compte Spotify connecté (ordre mélangé) : retrouvés sur Deezer" };
   if (b.startsWith("spotify:") || hote === "open.spotify.com" || hote.endsWith(".spotify.com") || hote === "spotify.link" || hote === "spotify.app.link")
     return { type: "spotify", texte: "Playlist Spotify : les titres seront retrouvés sur Deezer" };
   if (hote === "youtube.com" || hote.endsWith(".youtube.com") || hote === "youtu.be" || hote === "www.youtu.be")
@@ -804,9 +810,10 @@ function rendreFabrication() {
     const r = t.resultat || {};
     if (r.apercu) chargerApercu(r.apercu);
     // rechargé seulement s'il n'y a pas de corrections en cours de saisie (elles seraient perdues)
-    if (editeur.lot && (r.remplace || /^Mise à jour du quizz/.test(t.nom)) && $("dEditeur").open
-        && !lignesModifiees().length) chargerEditeur(editeur.lot, true);
+    if (editeur.lot && (r.remplace || /^Mise à jour du quizz/.test(t.nom) || (t.lots || []).includes(editeur.lot))
+        && $("dEditeur").open && !lignesModifiees().length) chargerEditeur(editeur.lot, true);
   }
+  majBoutonsEditeur();
 }
 let tacheVue = null;
 function bilan(t) {
@@ -1127,6 +1134,7 @@ async function chargerEditeur(lot, garderMessage) {
   editeur.lot = lot; editeur.data = d;
   $("edNom").value = d.nom;
   $("edInfo").innerHTML = (d.en_jeu ? `<div class="alerte">Une partie est en cours avec ce blind test : terminez-la pour pouvoir le modifier (l'écoute reste possible).</div>` : "")
+    + `<div class="alerte" id="edOccupe" hidden>Une tâche de l'atelier modifie ce blind test (voir « Fabrication ») : « Enregistrer », « Remplacer » et « Nouvelles propositions » reviennent à sa fin.</div>`
     + `<div class="petitgris">${d.nombre} extraits de ${d.duree} s · ${esc(d.source)}. Après « Enregistrer », le quizz est mis à jour tout seul.</div>`;
   const champs = CHAMPS_ED(d.mode_oeuvre);
   $("edListe").innerHTML = d.questions.map((q) => `
@@ -1154,13 +1162,26 @@ async function chargerEditeur(lot, garderMessage) {
     if (lignesModifiees().length) return alert("Enregistrez d'abord vos corrections (bouton « Enregistrer »).");
     try {
       await poster("/atelier/lot/propositions", { lot: editeur.lot, n: +b.dataset.props });
-      b.disabled = true;
+      b.disabled = true; b.dataset.fait = "1";
       $("edEtat").textContent = `Nouvelles propositions pour la question ${b.dataset.props.padStart(2, "0")} en cours… (rouvrez « Réponses » ensuite)`;
     } catch (e) { alert(e.message); }
   };
-  $("edEnregistrer").disabled = d.en_jeu;
+  majBoutonsEditeur();
   if (!garderMessage) $("edEtat").textContent = "";
   if (!$("dEditeur").open) $("dEditeur").showModal();
+}
+// une fabrication, un remplacement ou « garder l'essai » réécrit ce lot : rien ne doit y être enregistré en même temps
+function editeurBloque() {
+  const t = E && E.tache, d = editeur.data;
+  return !!(d && (d.en_jeu || (t ? t.etat === "en_cours" && (t.lots || []).includes(editeur.lot) : d.occupe)));
+}
+function majBoutonsEditeur() {
+  if (!editeur.data) return;
+  const bloque = editeurBloque();
+  $("edEnregistrer").disabled = bloque;
+  if ($("edOccupe")) $("edOccupe").hidden = !bloque || editeur.data.en_jeu;
+  for (const b of $("edListe").querySelectorAll("[data-remplacer], [data-props], .edRecherche [data-id]"))
+    if (!b.dataset.fait) b.disabled = bloque;
 }
 function ouvrirRecherche(ligne) {
   const ancien = ligne.querySelector(".edRecherche");
@@ -1180,7 +1201,7 @@ function ouvrirRecherche(ligne) {
     liste.innerHTML = d.resultats.length ? d.resultats.map((x) => `<li>
       <button class="lecture" type="button" data-src="${esc(x.preview)}" title="Écouter">▶</button>
       <span class="txt">${esc(x.artiste)} — ${esc(x.titre)} <small class="petitgris">${esc(x.album || "")}</small></span>
-      <button class="bouton petit" type="button" data-id="${x.id}">Choisir</button></li>`).join("") : `<li class="petitgris">Aucun résultat.</li>`;
+      <button class="bouton petit" type="button" data-id="${x.id}" ${editeurBloque() ? "disabled" : ""}>Choisir</button></li>`).join("") : `<li class="petitgris">Aucun résultat.</li>`;
     for (const b of liste.querySelectorAll(".lecture")) b.onclick = () => lire($("edSon"), b, b.dataset.src);
     for (const b of liste.querySelectorAll("[data-id]")) b.onclick = async () => {
       const n = +ligne.dataset.n;
@@ -1200,6 +1221,7 @@ function ouvrirRecherche(ligne) {
 function lignesModifiees() {
   return [...$("edListe").querySelectorAll(".edLigne.change")].map((ligne) => {
     const m = { n: +ligne.dataset.n }, q = editeur.data.questions[m.n - 1];
+    m.piste = q.piste;
     for (const k of ["artiste", "titre", "oeuvre", "interprete", "note"]) {
       const i = ligne.querySelector(`input[data-k="${k}"]`);
       m[k] = i ? i.value.trim() : q[k];

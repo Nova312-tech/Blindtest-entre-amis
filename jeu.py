@@ -14,6 +14,7 @@ Aucune installation : Python seul suffit (plus ffmpeg pour fabriquer les extrait
 
 import argparse
 from collections import Counter
+import hashlib
 import json
 import mimetypes
 import os
@@ -46,6 +47,8 @@ POINTS_MAX, POINTS_MIN = 1000, 500          # bonne réponse : de 1000 (immédia
 PSEUDO_MAX = 16
 JOUEURS_MAX = 100
 ESSAIS_CODE_MAX = 10                            # codes faux autorisés par minute et par appareil
+ESSAIS_RELAIS_MAX = 60                          # ... et par minute pour tous les joueurs passés par Internet
+ADRESSES_LOCALES = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
 
 
 def afficher(msg=""):
@@ -54,27 +57,13 @@ def afficher(msg=""):
 
 # ---------- Les 4 propositions ----------
 
-CYRILLIQUE = dict(zip("абвгдеёжзийклмнопрстуфхцчшщъыьэюяіїєґђјљњћџ",
-                      ["a", "b", "v", "g", "d", "e", "yo", "zh", "z", "i", "y", "k", "l", "m", "n", "o", "p", "r", "s",
-                       "t", "u", "f", "kh", "ts", "ch", "sh", "shch", "", "y", "", "e", "yu", "ya", "i", "yi", "ye", "g",
-                       "dj", "j", "lj", "nj", "c", "dz"]))
-GREC = dict(zip("αβγδεζηθικλμνξοπρσςτυφχψωάέήίόύώϊϋΐΰ",
-                ["a", "v", "g", "d", "e", "z", "i", "th", "i", "k", "l", "m", "n", "x", "o", "p", "r", "s", "s", "t",
-                 "y", "f", "ch", "ps", "o", "a", "e", "i", "i", "o", "y", "o", "i", "y", "i", "y"]))
+CYRILLIQUE, GREC = bt.CYRILLIQUE, bt.GREC      # tables partagées avec la recherche des titres d'une liste
 
 
 def latin(texte):
     """Cyrillique et grec écrits en lettres latines (« Группа крови » -> « Gruppa krovi ») : sinon, au milieu de
     leurres en cyrillique, la seule proposition lisible serait la bonne."""
-    sortie = []
-    for ch in texte or "":
-        bas = ch.lower()
-        t = CYRILLIQUE.get(bas, GREC.get(bas))
-        if t is None:
-            sortie.append(ch)
-        else:
-            sortie.append(t.capitalize() if ch != bas else t)
-    return "".join(sortie)
+    return bt.translitterer(texte)
 
 
 def ecriture_latine(texte):
@@ -477,6 +466,8 @@ def choix_artistes(c, pool, res, oeuvres_lot, suivi, rang, difficile=False):
         random.shuffle(voisins)
     lot_autres = [(i, x) for i, x in enumerate(pool) if x is not c and not meme(titre_affiche(x)[0], artiste)]
     random.shuffle(lot_autres)
+    # artistes déjà entendus d'abord : un artiste à venir, montré en leurre, annoncerait une réponse future
+    lot_autres.sort(key=lambda ix: ix[0] >= rang)
     candidats = [n for _, n in voisins] or [titre_affiche(x)[0] for _, x in lot_autres]
 
     def chanson_de(i, x, jouee_permise=True):
@@ -926,8 +917,6 @@ NOMS_PAYS.update({
     "AO": "Angola", "GN": "Guinée", "UY": "Uruguay", "TW": "Taïwan", "HK": "Hong Kong", "PK": "Pakistan",
     "VN": "Viêt Nam", "TH": "Thaïlande", "PH": "Philippines", "ID": "Indonésie", "MY": "Malaisie", "MN": "Mongolie",
 })
-PAYS_COURANTS = ["FR", "US", "GB", "CA", "BE", "DE", "IT", "ES", "SE", "AU", "IE", "NL", "BR", "JP", "KR"]
-LANGUES_COURANTES = ["en", "fr", "es", "it", "de", "pt"]
 FICHIER_ANNEES = bt.DOSSIER_CACHE / "annees.json"
 
 
@@ -961,8 +950,16 @@ class Annees:
             self.connues = {}
         self.dernier, self.nouvelles, self.echecs = 0.0, 0, 0
 
+    @staticmethod
+    def _cle(artiste, titre):
+        return f"{bt.normaliser(artiste)}|{bt.normaliser_titre(titre)}"
+
+    def connu(self, artiste, titre):
+        """MusicBrainz a déjà répondu pour ce titre : année trouvée, ou titre qu'il ne connaît pas."""
+        return self._cle(artiste, titre) in self.connues
+
     def __call__(self, artiste, titre):
-        cle = f"{bt.normaliser(artiste)}|{bt.normaliser_titre(titre)}"
+        cle = self._cle(artiste, titre)
         if cle in self.connues:
             return self.connues[cle] or None
         if self.echecs >= 3:                              # MusicBrainz injoignable : on n'insiste pas
@@ -1018,6 +1015,12 @@ class Annees:
             self.nouvelles = 0
 
 
+# album dont la date n'est pas celle de la chanson
+REEDITION = re.compile(r"\b(best of|greatest hits|the very best|le meilleur|plus grands succes|essential|collection|"
+                       r"anthology|anthologie|integrale|remaster\w*|deluxe|expanded|edition|anniversary|anniversaire|"
+                       r"reissue|reedition|legacy|coffret|box set)\b")
+
+
 def artiste_et_titre(c):
     """Artiste qui chante et titre affiché (œuvre : l'interprète)."""
     artiste, titre = bt.artiste_titre(c)
@@ -1035,7 +1038,9 @@ def enrichir_quiz(dossier, quiz, besoins):
     change = False
     sans = [i for i, q in enumerate(qs) if "pochette" not in q]
     if sans:
-        afficher(f"Pochettes des albums ({len(sans)})...")
+        a_telecharger = sum(1 for i in sans if lot[i].get("id"))
+        if a_telecharger:                       # fichiers locaux : aucune pochette à télécharger, pas de message
+            afficher(f"Pochettes des albums ({a_telecharger})...")
 
         def piste(i):
             try:
@@ -1048,9 +1053,11 @@ def enrichir_quiz(dossier, quiz, besoins):
                 album = p.get("album") or {}
                 qs[i]["pochette"] = album.get("cover_big") or album.get("cover_medium")
                 date = p.get("release_date") or ""
-                # date Deezer : seulement en secours, et jamais celle d'une compilation
+                # date Deezer : seulement en secours (titre que MusicBrainz ne connaît pas), et jamais celle d'une
+                # compilation ou d'une réédition (« Thriller 25 Super Deluxe Edition » : 2008)
+                titre_album = bt.normaliser(album.get("title", ""))
                 qs[i]["annee_deezer"] = int(date[:4]) if re.match(r"\d{4}", date) and album.get("type") != "compile" \
-                    and "compil" not in bt.normaliser(album.get("title", "")) else None
+                    and "compil" not in titre_album and not REEDITION.search(titre_album) else None
         change = True
     if "annee" in besoins and any("annee" not in q for q in qs):
         a_faire = [i for i, q in enumerate(qs) if "annee" not in q]
@@ -1059,10 +1066,23 @@ def enrichir_quiz(dossier, quiz, besoins):
         if distants:
             annees = Annees()
             afficher(f"Recherche MusicBrainz pour {len(distants)} titres (environ {len(distants)} s la première fois)...")
+            sans_reponse = 0
             for i in distants:
                 artiste, titre = artiste_et_titre(lot[i])
-                qs[i]["annee"] = annees(artiste, titre) or qs[i].get("annee_deezer")
+                annee = annees(artiste, titre)
+                if annee:
+                    qs[i]["annee"] = annee
+                elif annees.connu(artiste, titre):           # titre inconnu de MusicBrainz : la date Deezer, filtrée
+                    qs[i]["annee"] = qs[i].get("annee_deezer")
+                else:
+                    # MusicBrainz injoignable : rien d'enregistré, l'année sera recherchée au prochain lancement. Avant,
+                    # la date de l'album Deezer prenait sa place, souvent celle d'une réédition (Thriller : 2008), et
+                    # restait dans le quiz
+                    sans_reponse += 1
             annees.enregistrer()
+            if sans_reponse:
+                afficher(f"Attention : MusicBrainz ne répond pas : {sans_reponse} titre(s) sans année sûre, laissé(s) de "
+                         "côté cette fois. Leur année sera recherchée à nouveau au prochain lancement.")
         for i in a_faire:
             if lot[i].get("audio_local"):
                 qs[i]["annee"] = lot[i].get("annee")
@@ -1218,11 +1238,28 @@ def lire_sauvegarde():
     """Partie interrompue qu'on peut reprendre (même lot), sinon None."""
     try:
         data = json.loads(FICHIER_PARTIE.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return None
         dossier = Path(data["dossier"])
         lot = json.loads((dossier / "lot.json").read_text(encoding="utf-8"))
+        if not isinstance(lot, list):
+            return None
+        joueurs = data.get("joueurs")
+        questions = data.get("questions")
+        if not isinstance(joueurs, list) or not isinstance(questions, list):
+            return None
+        if not isinstance(data.get("empreinte"), list):
+            return None
+        if not isinstance(data.get("suite", 0), int):
+            return None
+        if not isinstance(data.get("stats", []), list):
+            return None
+        if not all(isinstance(j, dict) and isinstance(j.get("jeton"), str)
+                   and isinstance(j.get("pseudo"), str) for j in joueurs):
+            return None
     except (OSError, ValueError, KeyError, TypeError):
         return None
-    if [c.get("id") for c in lot] != data.get("empreinte") or not data.get("questions"):
+    if [empreinte_piste(c) for c in lot] != data.get("empreinte") or not data.get("questions"):
         return None
     if not data.get("joueurs") or data.get("suite", 0) >= len(data["questions"]):
         return None
@@ -1260,6 +1297,12 @@ def joueur_neuf(jeton, pseudo, arrivee):
             "serie": 0, "bonnes": 0, "serie_max": 0, "plus_rapide": None, "repondues": 0, "rang_avant": None,
             "rates_consecutifs": 0, "pouvoir_charge": False, "malus_suivant": None, "malus_actif": None,
             "pouvoir_utilise": None}
+
+
+def identifiant_public(jeton):
+    """Ce que les autres téléphones connaissent d'un joueur (cible d'un pouvoir). Jamais son jeton : il permet de
+    voter, d'utiliser un pouvoir ou d'animer à sa place, et il reste le même quand on rejoue."""
+    return hashlib.sha256(jeton.encode("utf-8")).hexdigest()[:16]
 
 
 class Partie:
@@ -1315,7 +1358,10 @@ class Partie:
         self.minuteur = None
         self.pause_depuis = None                         # question en pause (invités qui arrivent, bruit...)
         try:
-            self.empreinte = [c.get("id") for c in json.loads((dossier / "lot.json").read_text(encoding="utf-8"))]
+            # comme le quiz : les titres d'un dossier local n'ont pas d'identifiant Deezer (avant, deux lots locaux
+            # de même longueur avaient la même empreinte, et la reprise pouvait mélanger les questions)
+            self.empreinte = [empreinte_piste(c)
+                              for c in json.loads((dossier / "lot.json").read_text(encoding="utf-8"))]
         except (OSError, ValueError):
             self.empreinte = None
 
@@ -1429,6 +1475,11 @@ class Partie:
             recents = [t for t in self.echecs.get(appareil, []) if maintenant - t < 60]
             if len(recents) >= ESSAIS_CODE_MAX:
                 return None, "Trop d'essais : attends une minute."
+            # via Internet, l'adresse vient d'un en-tête du tunnel : un plafond commun borne les essais au hasard
+            if appareil.startswith("relais:") and sum(
+                    1 for a, ts in self.echecs.items() if a.startswith("relais:")
+                    for t in ts if maintenant - t < 60) >= ESSAIS_RELAIS_MAX:
+                return None, "Trop d'essais : attends une minute."
             if str(code or "").strip() != self.code:
                 self.echecs[appareil] = recents + [maintenant]
                 return None, "Code de partie incorrect."
@@ -1460,6 +1511,8 @@ class Partie:
         with self.verrou:
             if not all(isinstance(valeur, str) for valeur in (jeton, pouvoir, cible)):
                 return False
+            if cible not in self.joueurs:                 # identifiant public envoyé par le téléphone
+                cible = next((t for t in self.joueurs if identifiant_public(t) == cible), None)
             if self.phase != "resultats" or jeton not in self.joueurs or cible not in self.joueurs:
                 return False
             joueur, destinataire = self.joueurs[jeton], self.joueurs[cible]
@@ -1501,8 +1554,14 @@ class Partie:
 
     # --- actions de l'écran principal ---
     def animateur(self):
-        """Jeton de l'animateur : le premier joueur arrivé encore présent. Il pilote la partie depuis son téléphone."""
-        return min(self.joueurs.values(), key=lambda j: j["arrivee"])["jeton"] if self.joueurs else None
+        """Jeton de l'animateur : le premier joueur arrivé encore présent. Il pilote la partie depuis son téléphone.
+        (Avant, le premier arrivé même parti : un téléphone éteint gardait les commandes.)"""
+        with self.verrou:
+            if not self.joueurs:
+                return None
+            presents = self._presents()
+            candidats = [j for t, j in self.joueurs.items() if t in presents] or list(self.joueurs.values())
+            return min(candidats, key=lambda j: j["arrivee"])["jeton"]
 
     def action_animateur(self, jeton, action):
         with self.verrou:
@@ -1587,11 +1646,20 @@ class Partie:
         comptes = [0] * len(q.get("choix") or [])
         gains, rapide, proches, nb_bons = {}, None, [], 0
         facteur = 2 if q.get("double") else 1
+        presents = self._presents()
         for jeton, j in self.joueurs.items():
             j["rang_avant"] = avant[jeton]
             malus = j.get("malus_actif")
             vote = self.votes.get(jeton)
             gain, bon, d = 0, False, {"choix": None}
+            if jeton not in presents:
+                d.update(absent=True, bon=False, gain=0, bonus=0, serie=j["serie"], double=facteur == 2,
+                         pouvoir_gagne=False, malus=malus.get("id") if malus else None)
+                j["dernier"] = d
+                j["malus_actif"] = None
+                j["malus_suivant"] = None
+                gains[jeton] = 0
+                continue
             if vote is not None:
                 choix, t = vote
                 j["repondues"] += 1
@@ -1650,7 +1718,8 @@ class Partie:
         rep = q.get("reponse") or (q["choix"][q["bonne"]] if not annee else {})
         bonne = (str(q["annee"]) if annee else " — ".join(x for x in (rep.get("titre"), rep.get("artiste")) if x))
         self.stats[self.idx:] = [{"numero": self.idx + 1, "reponse": bonne, "chanson": q.get("chanson"),
-                                  "taux": round(nb_bons / len(self.joueurs), 2) if self.joueurs else 0,
+                                  "taux": round(nb_bons / max(len(self._presents()), nb_bons, 1), 2)
+                                  if self.joueurs else 0,
                                   "rapide": rapide, "scores": {t: j["score"] for t, j in self.joueurs.items()}}]
         self.resultats = {"comptes": comptes, "gains": gains, "rapide": rapide,
                           "proches": [{"pseudo": p, "annee": a, "ecart": e} for e, _, p, a in proches[:5]]}
@@ -1682,7 +1751,10 @@ class Partie:
             return None
         rapides = [x["rapide"] for x in s if x.get("rapide")]
         serie = max(self.joueurs.values(), key=lambda j: j["serie_max"])
-        return {"plus_ratee": min(s, key=lambda x: x["taux"]), "plus_trouvee": max(s, key=lambda x: x["taux"]),
+        # sans les scores de chaque question : ils sont rangés par jeton, que les téléphones ne doivent pas recevoir
+        public = lambda x: {k: v for k, v in x.items() if k != "scores"}
+        return {"plus_ratee": public(min(s, key=lambda x: x["taux"])),
+                "plus_trouvee": public(max(s, key=lambda x: x["taux"])),
                 "plus_rapide": min(rapides, key=lambda x: x["temps"]) if rapides else None,
                 "meilleure_serie": {"pseudo": serie["pseudo"], "serie": serie["serie_max"]}
                 if serie["serie_max"] >= 2 else None,
@@ -1766,7 +1838,7 @@ class Partie:
                         pouvoirs = ((ident, info) for ident, info in pouvoirs if ident in POUVOIRS_SANS_CHOIX)
                     e["moi"]["pouvoirs"] = [{"id": ident, **info} for ident, info in pouvoirs]
                     e["moi"]["cibles"] = [
-                        {"jeton": autre["jeton"], "pseudo": autre["pseudo"]}
+                        {"id": identifiant_public(autre["jeton"]), "pseudo": autre["pseudo"]}
                         for autre in self.joueurs.values()
                         if autre["jeton"] != jeton and not autre.get("malus_suivant") and not autre.get("malus_actif")
                         and (not self.nb_equipes or autre.get("equipe") != j.get("equipe"))
@@ -1813,13 +1885,20 @@ class Fabrication:
     def occupee(self):
         return bool(self.tache and self.tache["etat"] == "en_cours")
 
-    def lancer(self, nom, fonction):
+    def ecrit_dans(self, dossier):
+        with self.verrou:
+            return self.occupee() and any(d == Path(dossier) for d in getattr(self, "dossiers", ()))
+
+    def lancer(self, nom, fonction, ecrit=()):
+        """`ecrit` : les dossiers de lots dont la tâche remplace les fichiers (fabrication, remplacement d'un
+        extrait, essai gardé) : pendant ce temps, on n'y lance pas de partie et l'éditeur n'y enregistre rien."""
         with self.verrou:
             if self.occupee():
                 return False
             bt.ANNULATION.clear()
+            self.dossiers = [Path(d) for d in ecrit]
             self.tache = {"nom": nom, "etat": "en_cours", "journal": [], "debut": time.time(), "fin": None,
-                          "resultat": None, "erreur": None}
+                          "resultat": None, "erreur": None, "lots": [chemin_relatif(d) for d in ecrit]}
             self._changer()
         threading.Thread(target=self._executer, args=(fonction,), daemon=True).start()
         return True
@@ -2024,6 +2103,7 @@ class Application:
         return f"http://localhost:{self.port}/atelier?cle={self.cle_atelier}"
 
     def installer_partie(self, quiz, duree, dossier, reprise=None, mode="classique", equipes=0, cumuler=False):
+        self.verifier_pas_en_ecriture(dossier, "lancer une partie avec lui")
         if reprise and (reprise.get("mode") == "progressif"):
             for q in reprise["questions"]:              # partie sauvegardée avant le mode « lettre par lettre »
                 q.setdefault("lettres", 0.75)
@@ -2157,11 +2237,19 @@ class Application:
     def verifier_libre(self, dossier, quoi="modifier ce blind test", attente_ok=False):
         """Refuse de toucher au lot d'une partie en cours. Salle d'attente (aucune question posée) : une simple
         correction reste possible, la partie la prend en compte tout de suite."""
+        self.verifier_pas_en_ecriture(dossier, quoi)
         p = self.partie
         if p and p.phase not in ("fin", "remplacee") and Path(p.dossier) == Path(dossier):
             if attente_ok and p.phase == "attente" and p.idx < 0:
                 return
             raise bt.Erreur(f"Une partie est en cours avec ce blind test : terminez-la avant de {quoi}.")
+
+    def verifier_pas_en_ecriture(self, dossier, quoi):
+        """Avant, l'éditeur pouvait enregistrer pendant qu'un remplacement réécrivait le même lot.json (une des
+        deux modifications était perdue), et une partie pouvait démarrer sur un lot en pleine fabrication."""
+        if self.fabrication.ecrit_dans(dossier):
+            raise bt.Erreur(f"« {self.fabrication.tache['nom']} » modifie ce blind test en ce moment : attendez "
+                            f"la fin avant de {quoi}.")
 
     def rafraichir_partie(self, d):
         """Salle d'attente sur ce lot : la partie reprend les questions corrigées, préparées pour SON mode (année,
@@ -2179,8 +2267,8 @@ class Application:
                 p.annee_min, p.annee_max = bornes_annees(p.questions)
                 p._changer()
 
-    def lancer_tache(self, nom, fonction):
-        if not self.fabrication.lancer(nom, fonction):
+    def lancer_tache(self, nom, fonction, ecrit=()):
+        if not self.fabrication.lancer(nom, fonction, ecrit):
             raise bt.Erreur("Une fabrication est déjà en cours : attendez la fin, ou annulez-la.")
         return {"tache": True}
 
@@ -2306,7 +2394,7 @@ class Application:
                     "quiz": pret and infos["quiz"], "mode": MODES[mode][0], "a_verifier": infos["a_verifier"]}
 
         return self.lancer_tache(f"Fabrication : {nombre} extraits de {duree} s ({libelle}, mode {MODES[mode][0]})",
-                                 tache)
+                                 tache, ecrit=[cible])
 
     # --- éditeur de réponses ---
     @staticmethod
@@ -2345,8 +2433,10 @@ class Application:
                 props = [{"texte": " — ".join(x for x in (ch.get("titre"), ch.get("artiste")) if x),
                           "bonne": i == q.get("bonne")} for i, ch in enumerate(q.get("choix") or [])]
             questions.append(dict(self.champs_affiches(c), n=n, texte=bt.texte_reponse(c), alertes=alertes.get(n, []),
+                                  piste=str(empreinte_piste(c)),
                                   propositions=props, consigne=q.get("consigne"), donnee=donnee))
         return dict(infos_lot(d), questions=questions, mode_oeuvre=any(c.get("oeuvre") for c in lot),
+                    occupe=self.fabrication.ecrit_dans(d),
                     en_jeu=bool(self.partie and self.partie.phase not in ("fin", "remplacee")
                                 and not (self.partie.phase == "attente" and self.partie.idx < 0)
                                 and Path(self.partie.dossier) == d))
@@ -2402,6 +2492,11 @@ class Application:
                 continue
             if not 1 <= n <= len(lot):
                 continue
+            if m.get("piste") is not None and str(m["piste"]) != str(empreinte_piste(lot[n - 1])):
+                # extrait remplacé (ou lot refabriqué) depuis l'ouverture de l'éditeur : la correction visait un
+                # autre morceau, elle ne doit pas devenir la réponse de celui-ci
+                raise bt.Erreur(f"Question {n:02d} : le morceau a changé depuis l'ouverture de l'éditeur. "
+                                "Rouvrez « Réponses », puis refaites la correction.")
             c = dict(lot[n - 1])
             val = {k: " ".join(str(m.get(k) or "").split())[:150] for k in ("artiste", "titre", "oeuvre", "interprete",
                                                                              "note")}
@@ -2468,7 +2563,7 @@ class Application:
                 self.actualiser_quiz_lot(d)
             return {"lot": chemin_relatif(d), "remplace": n, "texte": bt.texte_reponse(nouveau)}
 
-        return self.lancer_tache(f"Remplacement de la question {n:02d}", tache)
+        return self.lancer_tache(f"Remplacement de la question {n:02d}", tache, ecrit=[d])
 
     def garder_essai(self, r):
         d = trouver_lot(str(r.get("lot") or ""))
@@ -2486,10 +2581,11 @@ class Application:
             afficher("Fait : ses titres entrent dans l'historique (pas de répétition aux prochains lancements).")
             return {"lot": chemin_relatif(dest), "archive": archive.name if archive else None}
 
-        return self.lancer_tache(f"Garder l'essai ({infos_lot(d)['nom']})", tache)
+        return self.lancer_tache(f"Garder l'essai ({infos_lot(d)['nom']})", tache, ecrit=[d, dest])
 
     def renommer(self, r):
         d = trouver_lot(str(r.get("lot") or ""))
+        self.verifier_pas_en_ecriture(d, "le renommer")
         ecrire_meta(d, nom=" ".join(str(r.get("nom") or "").split())[:80] or None)
         self.fabrication_changee()
         return {}
@@ -2517,9 +2613,15 @@ class Application:
         enrichir_quiz(dossier, quiz, {"pochette"} | ({mode} if mode in MODES_DONNEES else set()))
         questions = questions_du_mode(quiz, dossier, mode)
         ecartees = len(quiz["questions"]) - len(questions)
-        if len(questions) < 3:
+        if len(questions) < bt.EXTRAITS_MIN:
+            if mode not in MODES_DONNEES:
+                raise bt.Erreur(f"Ce blind test n'a que {len(questions)} question(s) : il en faut au moins "
+                                f"{bt.EXTRAITS_MIN} pour jouer.")
+            injoignable = mode == "annee" and any("annee" not in q for q in quiz["questions"])
+            suite = (" : MusicBrainz, qui donne les années de sortie, ne répond pas en ce moment. Réessayez dans "
+                     "quelques minutes, ou choisissez un autre mode." if injoignable else ". Choisissez un autre mode.")
             raise bt.Erreur(f"Mode « {MODES[mode][0]} » : seulement {len(questions)} titre(s) avec une donnée sûre "
-                            "dans ce blind test. Choisissez un autre mode.")
+                            f"dans ce blind test{suite}")
         if ecartees:
             afficher(f"Mode « {MODES[mode][0]} » : {ecartees} titre(s) sans donnée sûre laissé(s) de côté.")
         if mode in ("langue", "pays"):
@@ -2538,6 +2640,7 @@ class Application:
 
         def relancer():
             try:
+                self.verifier_pas_en_ecriture(p.dossier, "rejouer")
                 quiz = self.preparer_partie(p.dossier, p.mode)
                 melanger_questions(quiz["questions"])
                 self.installer_partie(quiz, p.duree, p.dossier, mode=p.mode, equipes=p.nb_equipes)
@@ -2594,6 +2697,7 @@ class Application:
         if not immediat:
             raise bt.Erreur("Une fabrication est en cours : ce blind test demande une préparation (quizz, pochettes, "
                             "données du mode ou accès Internet). Attendez la fin de la fabrication, ou annulez-la.")
+        self.verifier_pas_en_ecriture(dossier, "lancer une partie avec lui")
         quiz = {"questions": reprise["questions"]} if reprise else self.preparer_partie(dossier, mode)
         if internet:
             self.ouvrir_internet()
@@ -2697,19 +2801,36 @@ def fabriquer_gestionnaire(app):
             self.wfile.write(donnees[debut:fin + 1])
 
         def _lire_corps(self, maxi=10_000):
-            n = min(int(self.headers.get("Content-Length") or 0), maxi)
             try:
-                return json.loads(self.rfile.read(n) or b"{}")
+                n = int(self.headers.get("Content-Length") or 0)
+            except (TypeError, ValueError):
+                return None
+            if n < 0 or n > maxi:
+                return None
+            try:
+                corps = json.loads(self.rfile.read(n) or b"{}")
             except ValueError:
-                return {}
+                return None
+            return corps if isinstance(corps, dict) else None      # une liste, un nombre : refusés (400)
 
         def _est_hote(self, q):
             return q.get("cle", [""])[0] == app.cle_hote
 
+        def _appareil(self):
+            """Qui essaie un code de partie. Les en-têtes de proxy sont modifiables par le client : ils ne comptent
+            que pour une connexion arrivée par le tunnel local (cloudflared, Tailscale Funnel), où tous les
+            joueurs ont l'adresse 127.0.0.1 ; avant, 10 codes faux en tout bloquaient toute la salle une minute."""
+            adresse = self.client_address[0]
+            if adresse not in ADRESSES_LOCALES:
+                return adresse
+            relais = (self.headers.get("Cf-Connecting-Ip")
+                      or (self.headers.get("X-Forwarded-For") or "").split(",")[-1]).strip()
+            return "relais:" + relais[:64] if relais else adresse
+
         def _est_atelier(self, q):
             # l'atelier fabrique des fichiers sur ce PC : réservé à ce PC, jamais via le Wi-Fi ni le tunnel
             # Internet (cloudflared se connecte en local, mais ajoute toujours ses en-têtes Cf-...)
-            local = self.client_address[0] in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+            local = self.client_address[0] in ADRESSES_LOCALES
             relaye = any(h in self.headers for h in ("Cf-Connecting-Ip", "Cf-Ray", "X-Forwarded-For",
                                                      "Tailscale-Funnel-Request", "Tailscale-User-Login"))
             return local and not relaye and secrets.compare_digest(q.get("cle", [""])[0], app.cle_atelier)
@@ -2735,8 +2856,8 @@ def fabriquer_gestionnaire(app):
             if u.path == "/infos":
                 return self._json({"url_joueur": app.url_joueur, "partie": app.id})
             if u.path.startswith("/audio/") and self._est_hote(q) and app.partie:
-                nom = Path(u.path).name
-                if not nom.endswith(".mp3") or "/" in nom or "\\" in nom:
+                nom = u.path[len("/audio/"):]
+                if not re.fullmatch(r"\d{1,3}\.mp3", nom):         # 01.mp3 ... 200.mp3, rien d'autre du dossier
                     return self._json({"erreur": "introuvable"}, 404)
                 return self._fichier(app.partie.dossier / nom, "audio/mpeg")
             if u.path == "/son" and app.partie:              # joueurs à distance : le son sur leur téléphone
@@ -2845,12 +2966,22 @@ def fabriquer_gestionnaire(app):
             return self._json({"erreur": "introuvable"}, 404)
 
         def do_POST(self):
+            try:
+                return self._post()
+            except (TypeError, ValueError, KeyError, AttributeError):
+                # valeur d'un type inattendu dans la requête : réponse claire au lieu d'une connexion coupée
+                traceback.print_exc()
+                return self._json({"erreur": "Requête invalide."}, 400)
+
+        def _post(self):
             u = urlparse(self.path)
             q = parse_qs(u.query)
             if u.path.startswith("/atelier/"):
                 if not self._est_atelier(q):
                     return self._json({"erreur": "action refusée"}, 403)
                 corps = self._lire_corps(200_000)             # une liste de titres collée peut être longue
+                if corps is None:
+                    return self._json({"erreur": "Corps HTTP invalide ou trop volumineux."}, 400)
                 try:
                     actions = {"/atelier/apercu": app.apercu, "/atelier/lot/modifier": app.modifier_lot,
                                "/atelier/lot/remplacer": app.remplacer,
@@ -2904,14 +3035,13 @@ def fabriquer_gestionnaire(app):
                     return self._json({"erreur": f"Impossible : {e}"}, 400)
                 return self._json({"ok": True})
             corps = self._lire_corps()
+            if corps is None:
+                return self._json({"erreur": "Corps HTTP invalide ou trop volumineux."}, 400)
             partie = app.partie
             if u.path == "/rejoindre":
                 if not partie:
                     return self._json({"erreur": "Pas encore de partie : attends que l'hôte la lance."}, 400)
-                # derrière le tunnel Cloudflare, la vraie adresse du téléphone est dans cet en-tête
-                appareil = (self.headers.get("Cf-Connecting-Ip")
-                            or (self.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
-                            or self.client_address[0])
+                appareil = self._appareil()
                 j, erreur = partie.rejoindre(corps.get("pseudo"), corps.get("jeton"), corps.get("code"), appareil)
                 if erreur:
                     return self._json({"erreur": erreur}, 400)
@@ -3045,13 +3175,12 @@ def lancer_tunnel(port):
         if ancien.isdigit():
             try:
                 if os.name == "nt":
-                    subprocess.run(["taskkill", "/PID", ancien, "/F", "/FI", "IMAGENAME eq cloudflared*"],
-                                   capture_output=True)
+                    bt.executer(["taskkill", "/PID", ancien, "/F", "/FI", "IMAGENAME eq cloudflared*"], 15)
                 else:                                    # Mac : seulement si ce numéro est bien un cloudflared
-                    r = subprocess.run(["ps", "-p", ancien, "-o", "comm="], capture_output=True, text=True)
+                    r = bt.executer(["ps", "-p", ancien, "-o", "comm="], 15, text=True)
                     if "cloudflared" in r.stdout:
                         os.kill(int(ancien), signal.SIGTERM)
-            except OSError:
+            except (OSError, bt.Erreur):
                 pass
     proc = subprocess.Popen([exe, "tunnel", "--no-autoupdate", "--url", f"http://localhost:{port}"],
                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
@@ -3133,8 +3262,12 @@ FICHIER_JOURNAL = bt.BASE / "journal.txt"            # tout ce qui s'affiche, er
 JOURNAL_MAX = 2_000_000
 
 
+CLE_URL = re.compile(r"([?&]cle=)[A-Za-z0-9_-]+")
+
+
 class Double:
-    """Écrit à la fois dans la fenêtre et dans journal.txt (horodaté) : même fenêtre fermée, on sait ce qui s'est passé."""
+    """Écrit à la fois dans la fenêtre et dans journal.txt (horodaté) : même fenêtre fermée, on sait ce qui s'est passé.
+    Dans le fichier, les clés des adresses (atelier, écran) sont masquées : le journal se colle dans les signalements."""
 
     def __init__(self, console, fichier):
         self.console, self.fichier, self.debut_ligne = console, fichier, True
@@ -3151,7 +3284,7 @@ class Double:
                 for morceau in texte.splitlines(keepends=True):
                     if self.debut_ligne:
                         self.fichier.write(time.strftime("%d/%m %H:%M:%S  "))
-                    self.fichier.write(morceau)
+                    self.fichier.write(CLE_URL.sub(r"\1***", morceau))
                     self.debut_ligne = morceau.endswith("\n")
                 self.fichier.flush()
             except (OSError, ValueError):

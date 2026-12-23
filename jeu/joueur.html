@@ -369,7 +369,7 @@ function afficherPouvoirs(e, moi) {
       class="${p.id === pouvoirSelectionne ? "selectionne" : ""}" title="${echapper(p.description)}">${echapper(p.icone)} ${echapper(p.nom)}</button>`).join("")}</div>
     <p>${pouvoirSelectionne ? "Puis choisis un adversaire :" : "Sélectionne un malus :"}</p>
     <div class="pouvoirCibles">${pouvoirSelectionne ? cibles.map((c) =>
-      `<button type="button" data-cible="${echapper(c.jeton)}">${echapper(c.pseudo)}</button>`).join("") : ""}</div>
+      `<button type="button" data-cible="${echapper(c.id)}">${echapper(c.pseudo)}</button>`).join("") : ""}</div>
     <p id="pouvoirStatut" role="status" aria-live="polite">${cibles.length ? "" : "Aucun adversaire disponible pour cette question."}</p>`;
   for (const bouton of zone.querySelectorAll("[data-pouvoir]")) {
     bouton.onclick = () => {

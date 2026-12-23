@@ -12,6 +12,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
+      - name: Install ffmpeg (tests audio et vidéo, sinon ignorés)
+        run: choco install ffmpeg -y --no-progress
       - name: Compile sources
         run: python -m py_compile blindtest.py jeu.py donnees_quiz.py
       - name: Run tests
