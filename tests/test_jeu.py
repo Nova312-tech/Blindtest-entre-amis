@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import blindtest as bt
 import jeu
+import donnees_quiz as dq
 
 
 class JeuTests(unittest.TestCase):
@@ -45,6 +46,44 @@ class JeuTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporaire:
             self.assertEqual(jeu.fichier_quiz(Path(temporaire)).name, "quiz.json")
             self.assertEqual(jeu.fichier_quiz(Path(temporaire), True).name, "quiz_difficile.json")
+
+    def test_relations_titres_pour_samples_et_interpolations(self):
+        proches = jeu.relations_titres("Doja Cat", "Anxiety")
+        self.assertEqual(proches[0][0:2],
+                         ("Gotye feat. Kimbra", "Somebody That I Used to Know"))
+        inverse = jeu.relations_titres("Gotye", "Somebody That I Used to Know")
+        self.assertEqual(inverse[0][0:2], ("Doja Cat", "Anxiety"))
+        self.assertGreaterEqual(len(dq.RELATIONS_TITRES), 40)
+        for gauche, _relation, droite in dq.RELATIONS_TITRES:
+            candidats = jeu.relations_titres(gauche[0], gauche[1])
+            inverse = jeu.relations_titres(droite[0], droite[1])
+            self.assertTrue(any(n == droite[0] and t == droite[1] for n, t, _ in candidats))
+            self.assertTrue(any(n == gauche[0] and t == gauche[1] for n, t, _ in inverse))
+
+    def test_mode_difficile_oeuvre_priorise_les_titres_de_la_meme_oeuvre(self):
+        essayees = []
+
+        def fabriques(*args, **kwargs):
+            return {
+                "meme_artiste": lambda: [("Les Misérables", "I Dreamed a Dream"),
+                                         ("Les Misérables", "On My Own"),
+                                         ("Les Misérables", "Castle on a Cloud"),
+                                         ("Les Misérables", "Bring Him Home")],
+                "grille": lambda: [("Les Misérables", "I Dreamed a Dream"),
+                                   ("Les Misérables", "On My Own"),
+                                   ("Notre-Dame de Paris", "I Dreamed a Dream"),
+                                   ("Notre-Dame de Paris", "On My Own")],
+                "differents": lambda: [("Les Misérables", "I Dreamed a Dream"),
+                                       ("Notre-Dame de Paris", "Le Temps des Cathédrales"),
+                                       ("Hamilton", "My Shot"),
+                                       ("Frozen", "Let It Go")],
+                "meme_titre": lambda: None,
+            }
+
+        c = {"oeuvre": "Les Misérables", "titre": "I Dreamed a Dream", "titre_court": "I Dreamed a Dream"}
+        with patch.object(jeu, "choix_oeuvres", side_effect=fabriques):
+            resultat = jeu.proposer(c, [c], None, set(), rang=0, difficile=True)
+        self.assertEqual(resultat["forme"], "meme_artiste")
 
     def test_oeuvre_prioritaire_sans_repli_sur_artiste(self):
         source = Path(jeu.__file__).read_text(encoding="utf-8")

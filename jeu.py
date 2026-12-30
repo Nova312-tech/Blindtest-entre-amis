@@ -71,6 +71,35 @@ def ecriture_latine(texte):
     return all(not ch.isalpha() or unicodedata.name(ch, "").startswith("LATIN") for ch in texte or "")
 
 
+def famille_ecriture(texte):
+    """Famille d'alphabet utilisée par une proposition, pour garder un jeu entièrement coréen, chinois, arabe..."""
+    if not texte:
+        return "autre"
+    for c in texte:
+        if "\uac00" <= c <= "\ud7a3":
+            return "hangul"
+        if "\u3040" <= c <= "\u30ff":
+            return "kana"
+        if "\u4e00" <= c <= "\u9fff":
+            return "han"
+        if "\u0600" <= c <= "\u06ff":
+            return "arabic"
+        if "\u0590" <= c <= "\u05ff":
+            return "hebrew"
+        if "\u0e00" <= c <= "\u0e7f":
+            return "thai"
+        if "\u0400" <= c <= "\u052f":
+            return "cyrillic"
+        if "\u0370" <= c <= "\u03ff":
+            return "greek"
+    return "latin"
+
+
+def propositions_ecriture_coherente(choix):
+    familles = {famille_ecriture(a) for a, _ in choix} | {famille_ecriture(t) for _, t in choix}
+    return len(familles) == 1
+
+
 def titre_affiche(c):
     """Artiste et titre corrects : ceux de la liste (« Kino - Gruppa Krovi ») plutôt que ceux de Deezer
     (« Кино - Группа крови »), sans « Remastered »..., en lettres latines."""
@@ -299,6 +328,20 @@ def distincts(titres, exclus):
     return res
 
 
+def relations_titres(artiste, titre):
+    """Titres proches vérifiés manuellement : reprise, interpolation, sample ou base musicale commune."""
+    cle = (bt.cle_artiste(artiste), bt.normaliser_titre(titre))
+    proches = []
+    for gauche, relation, droite in dq.RELATIONS_TITRES:
+        gauche_cle = (bt.cle_artiste(gauche[0]), bt.normaliser_titre(gauche[1]))
+        droite_cle = (bt.cle_artiste(droite[0]), bt.normaliser_titre(droite[1]))
+        if cle == gauche_cle:
+            proches.append((droite[0], droite[1], relation))
+        elif cle == droite_cle:
+            proches.append((gauche[0], gauche[1], relation))
+    return proches
+
+
 def chansons_oeuvre(x, res):
     """Chansons de l'album de l'œuvre de x, seulement si c'est bien l'album de cette œuvre (pas une compilation
     où « Circle of Life » passerait pour une chanson de Cendrillon)."""
@@ -461,6 +504,10 @@ def choix_artistes(c, pool, res, oeuvres_lot, suivi, rang, difficile=False):
 
     autres_titres = distincts(hors_spoil(originaux(res.top(aid)[:15])), [titre]) if aid else []
     random.shuffle(autres_titres)
+    proches_verifies = relations_titres(artiste, titre) if difficile else []
+    candidats_relies = [nom for nom, _, _ in proches_verifies]
+    if candidats_relies:
+        candidats_relies.extend(n for n in [artiste] if n)
     voisins = [(i, n) for i, n in (res.voisins(aid) if aid else []) if not meme(n, artiste)]
     if not difficile:
         random.shuffle(voisins)
@@ -468,7 +515,7 @@ def choix_artistes(c, pool, res, oeuvres_lot, suivi, rang, difficile=False):
     random.shuffle(lot_autres)
     # artistes déjà entendus d'abord : un artiste à venir, montré en leurre, annoncerait une réponse future
     lot_autres.sort(key=lambda ix: ix[0] >= rang)
-    candidats = [n for _, n in voisins] or [titre_affiche(x)[0] for _, x in lot_autres]
+    candidats = candidats_relies or [n for _, n in voisins] or [titre_affiche(x)[0] for _, x in lot_autres]
 
     def chanson_de(i, x, jouee_permise=True):
         """Titre déjà joué (une seule fois par question : avec plusieurs, la bonne réponse serait « celle qu'on
@@ -509,6 +556,14 @@ def choix_artistes(c, pool, res, oeuvres_lot, suivi, rang, difficile=False):
 
     def differents():
         choix, pris = [(artiste, titre)], [titre]
+        if difficile:
+            for nom, titre_relie, _relation in relations_titres(artiste, titre):
+                if len(choix) >= 4:
+                    break
+                nt = bt.normaliser_titre(titre_relie)
+                if nt not in a_venir and nt not in {bt.normaliser_titre(t) for t in pris}:
+                    choix.append((nom, titre_relie))
+                    pris.append(titre_relie)
         for id_v, nom in voisins:                        # artistes proches avec une de leurs chansons
             if len(choix) == 4:
                 break
@@ -543,8 +598,13 @@ def proposer(c, pool, res, oeuvres_lot, preferee=None, rang=0, difficile=False):
     random.shuffle(ordre)                                # les autres formes en repli, dans le désordre
     if c.get("oeuvre"):
         ordre = ["meme_titre", "differents", "grille", "meme_artiste"]
-    if difficile:                                        # « Qui chante ? » seulement en dernier recours
-        ordre = list(FORMES_DIFFICILES) + ["meme_titre"]
+    if difficile:
+        if c.get("oeuvre"):
+            # Pour une œuvre connue, reconnaître d'abord un titre précis parmi les morceaux voisins de cette œuvre.
+            ordre = ["meme_artiste", "grille", "differents", "meme_titre"]
+        else:
+            # « Qui chante ? » reste exclu : les titres doivent être trouvés avec des artistes proches.
+            ordre = list(FORMES_DIFFICILES) + ["meme_titre"]
     if preferee in ordre:
         ordre.remove(preferee)
         ordre.insert(0, preferee)
@@ -564,7 +624,7 @@ def proposer(c, pool, res, oeuvres_lot, preferee=None, rang=0, difficile=False):
             if choix and symetrique(choix):
                 choix = [(latin(a), latin(propre(t))) for a, t in choix]
                 # une proposition en chinois, arabe... au milieu des autres en lettres latines se repère : forme écartée
-                if not all(ecriture_latine(a) and ecriture_latine(t) for a, t in choix):
+                if not propositions_ecriture_coherente(choix):
                     continue
                 if symetrique(choix):
                     return {"forme": forme, "mode": mode, "choix": choix, "bonne": (latin(bonne[0]), latin(propre(bonne[1]))),
@@ -652,8 +712,7 @@ def proposer_local(c, pool, leurres, rang=0, difficile=False):
     return {"forme": None, "mode": "artiste", "choix": [bonne], "bonne": bonne, "doute": True}
 
 
-VERSION_QUIZ = 6        # 6 : mode difficile (quiz_difficile.json), titres nettoyés (« Finale: », « ["Chariot"] »),
-                        #     au plus une réponse déjà jouée parmi les leurres, dossiers locaux sans élimination
+VERSION_QUIZ = 9        # 9 : base étendue de 42 reprises, samples, interpolations et proches musicaux.
 
 
 MODES_DONNEES = ("annee", "langue", "pays")   # modes sans les 4 propositions : seule compte une donnée par titre
@@ -893,7 +952,8 @@ CONSIGNES_MODE = {"annee": "En quelle année est sorti ce titre ?",
                   "langue": "Dans quelle langue est chantée cette chanson ?",
                   "pays": "De quel pays vient l'artiste ?"}
 NOMS_LANGUE_JEU = {"fr": "Français", "en": "Anglais", "es": "Espagnol", "it": "Italien", "de": "Allemand",
-                   "pt": "Portugais", "kr": "Coréen", "jp": "Japonais", "ar": "Arabe"}
+                   "pt": "Portugais", "kr": "Coréen", "jp": "Japonais", "ar": "Arabe", "zh": "Chinois",
+                   "ru": "Russe", "el": "Grec", "th": "Thaï", "he": "Hébreu"}
 NOMS_PAYS = {
     "FR": "France", "BE": "Belgique", "CH": "Suisse", "LU": "Luxembourg", "MC": "Monaco", "CA": "Canada",
     "US": "États-Unis", "GB": "Royaume-Uni", "IE": "Irlande", "AU": "Australie", "NZ": "Nouvelle-Zélande",
@@ -1022,10 +1082,10 @@ REEDITION = re.compile(r"\b(best of|greatest hits|the very best|le meilleur|plus
 
 
 def artiste_et_titre(c):
-    """Artiste qui chante et titre affiché (œuvre : l'interprète)."""
+    """Titre affiché pour une œuvre, sans afficher l'interprète."""
     artiste, titre = bt.artiste_titre(c)
     if c.get("oeuvre"):
-        artiste, titre = c.get("interprete") or c.get("artiste") or artiste, c.get("titre_court") or titre
+        artiste, titre = c.get("artiste") or artiste, c.get("titre_court") or titre
     return artiste, titre
 
 
@@ -2404,7 +2464,7 @@ class Application:
         if c.get("oeuvre"):
             artiste, titre = c.get("artiste") or artiste, c.get("titre_court") or titre
         return {"artiste": artiste, "titre": titre, "oeuvre": c.get("oeuvre") or "",
-                "interprete": c.get("interprete") or "", "note": c.get("note") or ""}
+                "compositeur": c.get("compositeur") or "", "note": c.get("note") or ""}
 
     def lot_detail(self, ident):
         d = trouver_lot(ident)
@@ -2498,7 +2558,7 @@ class Application:
                 raise bt.Erreur(f"Question {n:02d} : le morceau a changé depuis l'ouverture de l'éditeur. "
                                 "Rouvrez « Réponses », puis refaites la correction.")
             c = dict(lot[n - 1])
-            val = {k: " ".join(str(m.get(k) or "").split())[:150] for k in ("artiste", "titre", "oeuvre", "interprete",
+            val = {k: " ".join(str(m.get(k) or "").split())[:150] for k in ("artiste", "titre", "oeuvre", "compositeur",
                                                                              "note")}
             if val == self.champs_affiches(c):
                 continue                                  # rien de changé sur cette ligne
@@ -2506,13 +2566,14 @@ class Application:
                 raise bt.Erreur(f"Question {n:02d} : l'artiste et le titre sont obligatoires.")
             c["artiste"], c["titre_court"] = val["artiste"], val["titre"]
             c["reponse"] = f"{val['artiste']} - {val['titre']}"
-            for k in ("oeuvre", "interprete", "note"):
+            for k in ("oeuvre", "compositeur", "note"):
                 if val[k]:
                     c[k] = val[k]
                 else:
                     c.pop(k, None)
             if not c.get("oeuvre"):
-                c.pop("interprete", None)
+                c.pop("compositeur", None)
+            c.pop("interprete", None)
             if c != lot[n - 1]:
                 lot[n - 1] = c
                 changes.append(n)

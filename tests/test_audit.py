@@ -612,7 +612,7 @@ class RecetteTests(unittest.TestCase):
         par_titre = {c["titre"]: c for c in cands}
         self.assertEqual(par_titre["Let It Go"]["oeuvre"], "Frozen")
         self.assertEqual(par_titre["Let It Go"]["interprete"], "Idina Menzel")     # avant : aucun interprète
-        self.assertEqual(bt.texte_reponse(par_titre["Let It Go"]), "Frozen — « Let It Go » (Idina Menzel)")
+        self.assertEqual(bt.texte_reponse(par_titre["Let It Go"]), "Frozen — « Let It Go »")
         self.assertIsNone(par_titre["Time"]["interprete"])                           # compositeur
         self.assertIsNone(par_titre["Fixer Upper"]["interprete"])                    # distribution du film
         self.assertEqual(par_titre["For the First Time"]["interprete"], "Kristen Bell")   # l'étiquette d'abord

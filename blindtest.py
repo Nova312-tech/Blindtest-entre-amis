@@ -68,6 +68,17 @@ try:
 except ImportError:
     YT_DLP = None
 
+try:
+    from pypinyin import Style, pinyin as _pinyin
+except ImportError:
+    _pinyin = None
+
+try:
+    import pykakasi
+    _PYKAKASI = pykakasi.kakasi()
+except (ImportError, AttributeError):
+    _PYKAKASI = None
+
 RESOURCE_BASE = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
 BASE = (Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / "BlindTest"
         if getattr(sys, "frozen", False) else Path(__file__).resolve().parent)
@@ -949,8 +960,87 @@ GREC = dict(zip("αβγδεζηθικλμνξοπρσςτυφχψωάέήίόύ�
                  "y", "f", "ch", "ps", "o", "a", "e", "i", "i", "o", "y", "o", "i", "y", "i", "y"]))
 
 
+HANGUL_CHO = ("g", "kk", "n", "d", "tt", "r", "m", "b", "pp", "s", "ss", "", "j", "jj", "ch", "k", "t", "p", "h")
+HANGUL_JUNG = ("a", "ae", "ya", "yae", "eo", "e", "yeo", "ye", "o", "wa", "wae", "oe", "yo", "u", "wo", "we",
+               "wi", "yu", "eu", "ui", "i")
+HANGUL_JONG = ("", "k", "kk", "ks", "n", "nj", "nh", "t", "l", "lk", "lm", "lb", "ls", "lt", "lp", "lh",
+               "m", "p", "ps", "s", "ss", "ng", "c", "ch", "k", "t", "p", "h")
+KANA = {
+    "ア": "a", "イ": "i", "ウ": "u", "エ": "e", "オ": "o",
+    "カ": "ka", "キ": "ki", "ク": "ku", "ケ": "ke", "コ": "ko",
+    "サ": "sa", "シ": "shi", "ス": "su", "セ": "se", "ソ": "so",
+    "タ": "ta", "チ": "chi", "ツ": "tsu", "テ": "te", "ト": "to",
+    "ナ": "na", "ニ": "ni", "ヌ": "nu", "ネ": "ne", "ノ": "no",
+    "ハ": "ha", "ヒ": "hi", "フ": "fu", "ヘ": "he", "ホ": "ho",
+    "マ": "ma", "ミ": "mi", "ム": "mu", "メ": "me", "モ": "mo",
+    "ヤ": "ya", "ユ": "yu", "ヨ": "yo", "ラ": "ra", "リ": "ri",
+    "ル": "ru", "レ": "re", "ロ": "ro", "ワ": "wa", "ヲ": "o", "ン": "n",
+    "ガ": "ga", "ギ": "gi", "グ": "gu", "ゲ": "ge", "ゴ": "go",
+    "ザ": "za", "ジ": "ji", "ズ": "zu", "ゼ": "ze", "ゾ": "zo",
+    "ダ": "da", "ヂ": "ji", "ヅ": "zu", "デ": "de", "ド": "do",
+    "バ": "ba", "ビ": "bi", "ブ": "bu", "ベ": "be", "ボ": "bo",
+    "パ": "pa", "ピ": "pi", "プ": "pu", "ペ": "pe", "ポ": "po",
+    "ァ": "a", "ィ": "i", "ゥ": "u", "ェ": "e", "ォ": "o",
+    "ゃ": "ya", "ゅ": "yu", "ょ": "yo", "ッ": "", "ー": "",
+    "あ": "a", "い": "i", "う": "u", "え": "e", "お": "o",
+    "か": "ka", "き": "ki", "く": "ku", "け": "ke", "こ": "ko",
+    "さ": "sa", "し": "shi", "す": "su", "せ": "se", "そ": "so",
+    "た": "ta", "ち": "chi", "つ": "tsu", "て": "te", "と": "to",
+    "な": "na", "に": "ni", "ぬ": "nu", "ね": "ne", "の": "no",
+    "は": "ha", "ひ": "hi", "ふ": "fu", "へ": "he", "ほ": "ho",
+    "ま": "ma", "み": "mi", "む": "mu", "め": "me", "も": "mo",
+    "や": "ya", "ゆ": "yu", "よ": "yo", "ら": "ra", "り": "ri",
+    "る": "ru", "れ": "re", "ろ": "ro", "わ": "wa", "を": "o", "ん": "n",
+    "が": "ga", "ぎ": "gi", "ぐ": "gu", "げ": "ge", "ご": "go",
+    "ざ": "za", "じ": "ji", "ず": "zu", "ぜ": "ze", "ぞ": "zo",
+    "だ": "da", "ぢ": "ji", "づ": "zu", "で": "de", "ど": "do",
+    "ば": "ba", "び": "bi", "ぶ": "bu", "べ": "be", "ぼ": "bo",
+    "ぱ": "pa", "ぴ": "pi", "ぷ": "pu", "ぺ": "pe", "ぽ": "po",
+    "ぁ": "a", "ぃ": "i", "ぅ": "u", "ぇ": "e", "ぉ": "o",
+}
+ARABE = dict(zip("ابتثجحخدذرزسشصضطظعغفقكلمنهوي",
+                 ["a", "b", "t", "th", "j", "h", "kh", "d", "th", "r", "z", "s", "sh", "s", "d", "t", "z",
+                  "a", "gh", "f", "q", "k", "l", "m", "n", "h", "w", "y"]))
+ARABE.update({"ى": "a", "ة": "ah", "ئ": "i", "ؤ": "u", "ء": "", "أ": "a", "إ": "i", "آ": "a",
+              "َ": "a", "ُ": "u", "ِ": "i", "ْ": "", "ً": "an", "ٌ": "un", "ٍ": "in"})
+HEBREU = dict(zip("אבגדהוזחטיכלמנסעפצקרשת",
+                  ["a", "b", "v", "g", "d", "h", "v", "z", "h", "t", "y", "kh", "l", "m", "n", "s", "a",
+                   "p", "ts", "k", "r", "sh", "t"]))
+HEBREU.update({"ך": "kh", "ם": "m", "ן": "n", "ף": "p", "ץ": "ts"})
+THAI = dict(zip("กขคฆงจฉชซฌญฎฏฐฑฒณดตถทธนบปผฝพฟภมยรลวศษสหฬอฮ",
+                 ["k", "kh", "kh", "kh", "ng", "c", "ch", "s", "ch", "y", "d", "t", "th", "th", "th", "n",
+                  "d", "t", "th", "th", "th", "n", "b", "p", "ph", "f", "ph", "f", "ph", "m", "y", "r",
+                  "l", "w", "s", "s", "s", "h", "l", "o", "h"]))
+THAI.update({"ะ": "a", "า": "a", "ิ": "i", "ี": "i", "ึ": "ue", "ื": "ue", "ุ": "u", "ู": "u",
+             "เ": "e", "แ": "ae", "โ": "o", "ใ": "ai", "ไ": "ai", "ำ": "am", "่": "", "้": "", "๊": "",
+             "๋": "", "์": "", "ๆ": "", "็": ""})
+
+
+def translitterer_hangul(texte):
+    sortie = []
+    for ch in texte:
+        o = ord(ch) - 0xAC00
+        if 0 <= o < 11172:
+            choix = o // 588
+            jung = (o % 588) // 28
+            jong = o % 28
+            sortie.append(HANGUL_CHO[choix] + HANGUL_JUNG[jung] + HANGUL_JONG[jong])
+        else:
+            sortie.append(ch)
+    return "".join(sortie)
+
+
+def translitterer_japonais(texte):
+    if _PYKAKASI is not None:
+        try:
+            return "".join(mot.get("hepburn") or mot.get("orig", "") for mot in _PYKAKASI.convert(texte))
+        except (AttributeError, KeyError, TypeError):
+            pass
+    return "".join(KANA.get(ch, ch) for ch in texte)
+
+
 def translitterer(texte):
-    """Cyrillique et grec écrits en lettres latines (« Группа крови » -> « Gruppa krovi »)."""
+    """Écrit les alphabets connus en lettres latines pour les propositions et les comparaisons."""
     sortie = []
     for ch in texte or "":
         bas = ch.lower()
@@ -959,7 +1049,18 @@ def translitterer(texte):
             sortie.append(ch)
         else:
             sortie.append(t.capitalize() if ch != bas else t)
-    return "".join(sortie)
+    texte = "".join(sortie)
+    texte = translitterer_hangul(texte)
+    if any("\u3040" <= c <= "\u30ff" or "\u4e00" <= c <= "\u9fff" for c in texte):
+        texte = translitterer_japonais(texte)
+    if _pinyin is not None:
+        if any("\u4e00" <= c <= "\u9fff" for c in texte):
+            texte = "".join(part[0] if part else "" for ch in texte
+                            for part in (_pinyin(ch, style=Style.NORMAL) if "\u4e00" <= ch <= "\u9fff" else [ch]))
+    texte = "".join(ARABE.get(ch, ch) for ch in texte)
+    texte = "".join(HEBREU.get(ch, ch) for ch in texte)
+    texte = "".join(THAI.get(ch, ch) for ch in texte)
+    return texte
 
 
 def ecriture_comparable(texte):
@@ -1180,7 +1281,8 @@ GROUPES_LANGUE = {
     "ar": {"prefixes": ("arabe", "arabic"), "mots": ()},
 }
 NOMS_LANGUES = {"fr": "français", "en": "anglais", "es": "espagnol", "it": "italien", "de": "allemand",
-                "pt": "portugais", "kr": "coréen", "jp": "japonais", "ar": "arabe"}
+                "pt": "portugais", "kr": "coréen", "jp": "japonais", "ar": "arabe", "zh": "chinois",
+                "ru": "russe", "el": "grec", "th": "thaï", "he": "hébreu"}
 MOTS_GENERIQUES = {"chanson", "chansons", "musique", "musiques", "music", "hits", "hit", "tubes", "tube", "titres",
                    "songs", "song", "playlist", "best", "top", "meilleures", "meilleurs", "classiques",
                    "incontournables", "variete", "varietes", "essentials", "essentiels"}
@@ -1237,6 +1339,22 @@ def langue_titre(titre):
     brut = re.sub(r"\s*[\(\[].*?[\)\]]", " ", titre or "").replace("’", "'").lower()
     brut = re.split(r"\s+(?:feat\.?|ft\.?)\s+|\s+-\s+", brut)[0]
     scores = Counter()
+    # Alphabetes non latins : ils sont plus fiables qu'un mot isolé dans un titre.
+    scripts = {
+        "kr": lambda s: any("\uac00" <= c <= "\ud7a3" for c in s),
+        "jp": lambda s: any("\u3040" <= c <= "\u30ff" for c in s),
+        "zh": lambda s: any("\u4e00" <= c <= "\u9fff" for c in s),
+        "ar": lambda s: any("\u0600" <= c <= "\u06ff" for c in s),
+        "he": lambda s: any("\u0590" <= c <= "\u05ff" for c in s),
+        "th": lambda s: any("\u0e00" <= c <= "\u0e7f" for c in s),
+        "ru": lambda s: any("\u0400" <= c <= "\u052f" for c in s),
+        "el": lambda s: any("\u0370" <= c <= "\u03ff" for c in s),
+    }
+    for code, detecter in scripts.items():
+        if detecter(brut):
+            scores[code] += 4
+    if scores:
+        return scores.most_common(1)[0][0]
     for code, signes in ACCENTS.items():
         if any(ch in brut for ch in signes):
             scores[code] += 2
@@ -1261,7 +1379,9 @@ LANGUES_PAYS = {"FR": {"fr"}, "BE": {"fr"}, "LU": {"fr"}, "MC": {"fr"}, "CH": {"
                 "CA": {"fr", "en"}, "GB": {"en"}, "US": {"en"}, "IE": {"en"}, "AU": {"en"}, "NZ": {"en"},
                 "ES": {"es"}, "IT": {"it"}, "SM": {"it"}, "DE": {"de"}, "AT": {"de"}, "PT": {"pt"}, "BR": {"pt"},
                 "KR": {"kr"}, "JP": {"jp"}, "MA": {"ar", "fr"}, "DZ": {"ar", "fr"}, "TN": {"ar", "fr"},
-                "SN": {"fr"}, "CI": {"fr"}, "CM": {"fr"}, "CD": {"fr"}, "HT": {"fr"}}
+                "SN": {"fr"}, "CI": {"fr"}, "CM": {"fr"}, "CD": {"fr"}, "HT": {"fr"},
+                "CN": {"zh"}, "TW": {"zh"}, "RU": {"ru"}, "UA": {"ru"}, "BY": {"ru"}, "GR": {"el"},
+                "TH": {"th"}, "IL": {"he"}}
 for _p in ("MX", "AR", "CO", "CL", "PE", "VE", "CU", "PR", "DO", "UY", "EC", "BO", "PA", "CR", "GT", "HN", "SV",
            "NI", "PY"):
     LANGUES_PAYS[_p] = {"es"}
@@ -1703,6 +1823,7 @@ EXTENSIONS_AUDIO = {".aac", ".aiff", ".alac", ".flac", ".m4a", ".mp3", ".ogg", "
 CHAMPS_TAG_AUDIO = {
     "title", "artist", "album_artist", "performer", "album", "genre", "date", "originaldate", "year",
     "composer", "work", "movie", "film", "tv_show", "tvshow", "series", "show", "grouping", "subtitle",
+    "movement", "movementname", "composition", "conductor", "orchestra", "ensemble",
     "comment", "description", "language", "country", "artist_country", "track", "disc", "publisher",
 }
 
@@ -1740,14 +1861,24 @@ def valeur_tag_audio(tags, *noms):
 
 
 def oeuvre_tag_audio(tags, titre, album):
-    oeuvre = valeur_tag_audio(tags, "work", "movie", "film", "tv_show", "tvshow", "series", "show", "grouping")
+    oeuvre = valeur_tag_audio(tags, "work", "composition", "grouping",
+                              "movie", "film", "tv_show", "tvshow", "series", "show", "grouping")
     if oeuvre:
+        return oeuvre
+    mouvement = valeur_tag_audio(tags, "movement", "movementname", "subtitle")
+    if mouvement:
+        oeuvre = titre
+        if oeuvre and mouvement and mouvement.lower() not in oeuvre.lower():
+            oeuvre = mouvement
         return oeuvre
     for texte in (tags.get("title"), album, titre):
         oeuvre = oeuvre_citee(texte or "")
         if oeuvre:
             return oeuvre
     genre = valeur_tag_audio(tags, "genre") or ""
+    if album and tags.get("composer") and re.search(r"\b(classical|classique|baroque|romantic|romantique)\b",
+                                                    f"{genre} {album}", re.I):
+        return nettoyer_oeuvre(album) or album
     if album and (PREUVES_BO.search(album) or PREUVES_BO.search(genre)):
         return nettoyer_oeuvre(album)
     return None
@@ -1861,6 +1992,7 @@ def source_audio_locale(chemin, nombre, bloques, args, notes):
             candidat["annee"] = annee
         if tags.get("composer"):
             candidat["composer"] = tags["composer"]
+            candidat["compositeur"] = tags["composer"]
         if tags.get("language"):
             candidat["langue"] = tags["language"]
         if tags.get("artist_country") or tags.get("country"):
@@ -1871,8 +2003,14 @@ def source_audio_locale(chemin, nombre, bloques, args, notes):
             # sans étiquette « performer » : l'artiste du fichier, sauf troupe, distribution, compositeur ou artiste
             # inconnu, comme pour Deezer (identifier_oeuvre). Avant, la carte réponse n'avait pas d'interprète
             interprete = valeur_tag_audio(tags, "performer")
+            compositeur = valeur_tag_audio(tags, "composer", "compositor")
+            if not compositeur and est_compositeur(artiste, tags):
+                compositeur = artiste
+            if compositeur:
+                candidat["compositeur"] = compositeur
+                candidat["composer"] = compositeur
             if (not interprete and artiste != "Artiste inconnu" and not est_collectif(artiste, oeuvre)
-                    and normaliser(artiste) not in COMPOSITEURS):
+                    and not est_compositeur(artiste, tags)):
                 interprete = artiste
             candidat["interprete"] = interprete
         choix.append(candidat)
@@ -2577,7 +2715,7 @@ def ajouter_leurres_audio(cands, retenus, notes, exclus=()):
     if not retenus or not any(c.get("audio_local") for c in retenus):
         return
     refuses = {id(c) for c in exclus}
-    champs = ("artiste", "titre", "reponse", "oeuvre", "interprete", "titre_court", "album", "genre",
+    champs = ("artiste", "titre", "reponse", "oeuvre", "compositeur", "interprete", "titre_court", "album", "genre",
               "annee", "composer", "langue", "pays", "audio_tags", "audio_local")
     utilises = {c.get("cle") for c in retenus}
     leurres = [{k: c[k] for k in champs if k in c}
@@ -2599,7 +2737,7 @@ def est_fichier_lot(nom):
             or nom.lower().endswith(".mp4"))
 
 
-CHAMPS_LOT = ("id", "artiste", "titre", "reponse", "note", "famille", "oeuvre", "interprete", "titre_court",
+CHAMPS_LOT = ("id", "artiste", "titre", "reponse", "note", "famille", "oeuvre", "compositeur", "interprete", "titre_court",
               "audio_local", "audio_tags", "audio_leurres", "album", "genre", "annee", "composer", "langue", "pays")
 
 
@@ -2792,11 +2930,16 @@ GENRES_BO = {173, 174, 175, 176}          # Films/Jeux vidéo, Musiques de films
 THEMES_OEUVRE = re.compile(
     r"\b(films?|cinema|series?|musicals?|comedies? musicales?|broadway|west end|disney|pixar|"
     r"bandes? originales?|b o|ost|soundtracks?|dessins? animes?|animes?|jeux? videos?|generiques?|"
-    r"opera rock|spectacles?)\b")
+    r"opera rock|operas?|spectacles?|classiques?|musiques? classiques?|ballets?|symphonies?|concertos?|"
+    r"sonates?|orchestres?|oeuvres? classiques?)\b")
 PREUVES_BO = re.compile(
     r"(soundtrack|motion picture|cast recording|original cast|broadway|west end|bande originale|"
     r"musique originale|musique du film|music from|music for the|original score|\bscore\b|musical|"
     r"com[ée]die musicale|spectacle|op[ée]ra (rock|urbain))", re.I)
+CLASSIQUE = re.compile(
+    r"(classical|classique|baroque|romantic|romantique|symphony|symphonie|concerto|sonata|sonate|"
+    r"orchestra|orchestre|piano|quartet|quatuor|prelude|prélude|ballet|opéra|opera)",
+    re.I)
 MOTS_BO = re.compile(
     r"\b(cast|recording|soundtrack|motion picture|original|version|edition|deluxe|live|musical|musique|"
     r"music from|music for|bande originale|b\.?o\.?|ost|score|remaster\w*|int[ée]grale|anniversary|studio|"
@@ -2918,7 +3061,7 @@ def titre_sans_oeuvre(titre, oeuvre):
 
 
 def identifier_oeuvre(c, albums):
-    c["oeuvre"], c["interprete"], c["titre_court"] = None, None, c["titre"]
+    c["oeuvre"], c["compositeur"], c["interprete"], c["titre_court"] = None, None, None, c["titre"]
     if not c.get("id"):
         return
     piste = api(f"/track/{c['id']}")
@@ -2945,13 +3088,20 @@ def identifier_oeuvre(c, albums):
               or divers or normaliser(artiste_album) == normaliser(propre)
               or album.get("record_type") == "album" and album_de_troupe(id_album)):
             oeuvre = propre
+        elif propre and (
+                CLASSIQUE.search(f"{titre_album} {artiste_album}")
+                or est_compositeur(artiste_album)
+                or any(est_compositeur(n) for n in [c["artiste"]] +
+                       [x.get("name", "") for x in piste.get("contributors", [])])):
+            oeuvre = propre
     if not oeuvre:
         return
     c["oeuvre"] = oeuvre
     c["titre_court"] = titre_sans_oeuvre(c["titre"], oeuvre)
     noms = [c["artiste"]] + [x.get("name", "") for x in piste.get("contributors", [])]
+    c["compositeur"] = next((n for n in noms if n and est_compositeur(n)), None)
     c["interprete"] = next((n for n in noms if n and not est_collectif(n, oeuvre)
-                            and normaliser(n) not in COMPOSITEURS), None)
+                            and not est_compositeur(n)), None)
 
 
 def enrichir_oeuvres(retenus, notes):
@@ -2962,7 +3112,7 @@ def enrichir_oeuvres(retenus, notes):
         try:
             identifier_oeuvre(c, albums)
         except (Erreur, Introuvable):
-            c["oeuvre"], c["interprete"], c["titre_court"] = None, None, c["titre"]
+            c["oeuvre"], c["compositeur"], c["interprete"], c["titre_court"] = None, None, None, c["titre"]
 
     with ThreadPoolExecutor(PARALLELE) as ex:
         list(ex.map(un, retenus))
@@ -2977,7 +3127,8 @@ def enrichir_oeuvres(retenus, notes):
 
 def texte_reponse(c):
     if c.get("oeuvre"):
-        return f"{c['oeuvre']} — « {c['titre_court']} »" + (f" ({c['interprete']})" if c.get("interprete") else "")
+        details = f" (compositeur : {c['compositeur']})" if c.get("compositeur") else ""
+        return f"{c['oeuvre']} — « {c['titre_court']} »{details}"
     base = c.get("reponse") or f"{c['artiste']} - {c['titre']}"
     return base + (f" ({c['note']})" if c.get("note") else "")
 
@@ -3164,7 +3315,7 @@ def fond_youtube(fond, sortie):
 
 
 def carte_reponse(n, grand, moyen, petit, fond_png, sortie, tmp):
-    """grand : titre (ou œuvre) ; moyen : artiste (ou « titre ») ; petit : interprète, facultatif."""
+    """grand : titre (ou œuvre) ; moyen : artiste (ou « titre ») ; petit : compositeur, facultatif."""
     lignes, taille = couper_titre(grand)
     hl = int(taille * 1.12)
     moyen, t_moy = ajuster_ligne(moyen, px(58), px(34), px(1700), 0.52)   # texte long : plus petit, puis « … »
@@ -3459,7 +3610,8 @@ def monter_video(retenus, dossier_lot, duree, notes, sortie=None, slides=True):
             sous = tmp / f"s{n}"
             sous.mkdir()
             if c.get("oeuvre"):
-                carte_reponse(n, c["oeuvre"], f"« {c['titre_court']} »", c.get("interprete"),
+                details = f"Compositeur : {c['compositeur']}" if c.get("compositeur") else None
+                carte_reponse(n, c["oeuvre"], f"« {c['titre_court']} »", details,
                               fond_png, sous / "carte.png", sous)
             else:
                 artiste, titre = artiste_titre(c)
@@ -3571,7 +3723,29 @@ COMPOSITEURS = {normaliser(n) for n in (
     "Tim Rice", "Benj Pasek", "Justin Paul", "Pasek & Paul", "Kristen Anderson-Lopez", "Robert Lopez", "Frank Wildhorn",
     "Alain Boublil", "Luc Plamondon", "Gérard Presgurvic", "Cole Porter", "Irving Berlin", "George Gershwin",
     "Jerry Herman", "John Kander", "Fred Ebb", "Marvin Hamlisch", "Jule Styne", "Frank Loesser", "Harold Arlen",
-    "Sherman Brothers", "Richard M. Sherman", "Michel Legrand", "Ennio Morricone", "Alexandre Desplat")}
+    "Sherman Brothers", "Richard M. Sherman", "Michel Legrand", "Ennio Morricone", "Alexandre Desplat",
+    "Johann Sebastian Bach", "J. S. Bach", "Wolfgang Amadeus Mozart", "Ludwig van Beethoven",
+    "Frédéric Chopin", "Frederic Chopin", "Antonio Vivaldi", "Pyotr Ilyich Tchaikovsky",
+    "Piotr Ilitch Tchaïkovski", "Claude Debussy", "Maurice Ravel", "George Frideric Handel",
+    "Georg Friedrich Haendel", "Joseph Haydn", "Franz Schubert", "Robert Schumann",
+    "Johannes Brahms", "Felix Mendelssohn", "Richard Wagner", "Giuseppe Verdi",
+    "Giacomo Puccini", "Gustav Mahler", "Igor Stravinsky", "Sergei Rachmaninoff",
+    "Serge Rachmaninov", "Camille Saint-Saens", "Camille Saint-Saëns", "Edvard Grieg",
+    "Johann Strauss", "Johann Strauss II", "Franz Liszt", "Dmitri Shostakovich",
+    "Aaron Copland", "Philip Glass")}
+
+
+def est_compositeur(nom, tags=None):
+    """Distingue un compositeur d'un interprète, y compris les compositeurs absents de la liste historique."""
+    cle = normaliser(nom)
+    if cle in COMPOSITEURS:
+        return True
+    texte_tags = " ".join(str(tags.get(k, "")).strip() for k in ("composer", "compositor", "author")
+                         if isinstance(tags, dict)).strip()
+    if not cle or not texte_tags:
+        return False
+    texte = normaliser(texte_tags)
+    return cle in texte or texte in cle
 
 
 def entete_reponses(dest):

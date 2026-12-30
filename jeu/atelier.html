@@ -1125,7 +1125,7 @@ $("fermerApercu").onclick = () => { $("sonApercu").pause(); $("secApercu").hidde
 // ---------- éditeur de réponses ----------
 const editeur = { lot: null, data: null };
 const CHAMPS_ED = (oeuvre) => oeuvre
-  ? [["oeuvre", "Œuvre (film, spectacle)"], ["titre", "Titre de la chanson"], ["interprete", "Interprète"], ["artiste", "Artiste (Deezer, pour le quizz)"]]
+  ? [["oeuvre", "Œuvre / spectacle"], ["titre", "Titre de la chanson"], ["compositeur", "Compositeur (facultatif)"], ["artiste", "Artiste (Deezer, pour le quizz)"]]
   : [["artiste", "Artiste"], ["titre", "Titre"], ["note", "Indication (facultatif)"]];
 async function chargerEditeur(lot, garderMessage) {
   const r = await fetch(url("/atelier/lot", { lot }));
@@ -1189,7 +1189,7 @@ function ouvrirRecherche(ligne) {
   const val = (k) => (ligne.querySelector(`input[data-k="${k}"]`) || {}).value || "";
   const zone = document.createElement("div");
   zone.className = "edRecherche";
-  zone.innerHTML = `<div class="ligne"><input type="text" value="${esc((val("interprete") || val("artiste")) + " " + val("titre"))}" style="flex:1;min-width:200px" aria-label="Rechercher sur Deezer">
+  zone.innerHTML = `<div class="ligne"><input type="text" value="${esc((val("compositeur") || val("artiste")) + " " + val("titre"))}" style="flex:1;min-width:200px" aria-label="Rechercher sur Deezer">
     <button class="bouton petit" type="button">Chercher sur Deezer</button></div><ul></ul>`;
   ligne.appendChild(zone);
   const champ = zone.querySelector("input"), liste = zone.querySelector("ul");
@@ -1222,7 +1222,7 @@ function lignesModifiees() {
   return [...$("edListe").querySelectorAll(".edLigne.change")].map((ligne) => {
     const m = { n: +ligne.dataset.n }, q = editeur.data.questions[m.n - 1];
     m.piste = q.piste;
-    for (const k of ["artiste", "titre", "oeuvre", "interprete", "note"]) {
+    for (const k of ["artiste", "titre", "oeuvre", "compositeur", "note"]) {
       const i = ligne.querySelector(`input[data-k="${k}"]`);
       m[k] = i ? i.value.trim() : q[k];
     }

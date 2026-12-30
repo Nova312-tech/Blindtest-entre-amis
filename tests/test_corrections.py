@@ -54,6 +54,64 @@ def inscrire(partie, *pseudos):
 
 
 class PropositionsTests(unittest.TestCase):
+    def test_themes_classiques_ballets_activation_auto_des_oeuvres(self):
+        args = SimpleNamespace(oeuvre=None, liste=None, audio_dir=None, lignes=None, nom="")
+        self.assertTrue(bt.oeuvres_par_defaut(args, "Musique classique"))
+        self.assertTrue(bt.oeuvres_par_defaut(args, "Ballets célèbres"))
+        self.assertTrue(bt.oeuvres_par_defaut(args, "Symphonies"))
+        self.assertFalse(bt.oeuvres_par_defaut(args, "Rock des années 80"))
+
+    def test_langues_etrangeres_reconnues_dans_les_titres(self):
+        self.assertEqual(bt.langue_titre("방탄소년단"), "kr")
+        self.assertEqual(bt.langue_titre("君が代"), "jp")
+        self.assertEqual(bt.langue_titre("月亮代表我的心"), "zh")
+        self.assertEqual(bt.langue_titre("يا ليلى"), "ar")
+        self.assertEqual(bt.langue_titre("Тихо"), "ru")
+
+    def test_alphabets_etrangers_romanises(self):
+        self.assertEqual(bt.translitterer("방탄소년단"), "bangtansonyeondan")
+        self.assertTrue(bt.ecriture_comparable("방탄소년단"))
+        self.assertEqual(bt.translitterer("アニメ"), "anime")
+        self.assertEqual(bt.translitterer("يا ليلى"), "ya lyla")
+
+    def test_propositions_etrangeres_homogenes_acceptees(self):
+        self.assertTrue(jeu.propositions_ecriture_coherente([
+            ("BTS", "작은 것들을 위한 시"),
+            ("BLACKPINK", "뚜두뚜두"),
+            ("TWICE", "LIKE OHH-AHH"),
+            ("EXO", "첫 사랑니"),
+        ]) is False)  # une proposition latine reste incompatible avec des titres coréens
+        self.assertTrue(jeu.propositions_ecriture_coherente([
+            ("방탄소년단", "작은 것들을 위한 시"),
+            ("블랙핑크", "뚜두뚜두"),
+            ("트와이스", "라이크 오아아"),
+            ("엑소", "첫 사랑니"),
+        ]))
+
+    def test_compositeurs_classiques_absents_des_interpretes(self):
+        self.assertTrue(bt.est_compositeur("Wolfgang Amadeus Mozart"))
+        self.assertTrue(bt.est_compositeur("Mozart", {"composer": "Mozart"}))
+        self.assertFalse(bt.est_compositeur("Lang Lang"))
+
+    def test_roles_classiques_distincts_dans_les_reponses_locales(self):
+        tags = {
+            "work": "Clavier bien tempéré",
+            "composer": "Johann Sebastian Bach",
+            "performer": "Lang Lang",
+        }
+        with tempfile.TemporaryDirectory() as temporaire:
+            dossier = Path(temporaire)
+            fichier = dossier / "Lang Lang - Prélude en ut majeur.mp3"
+            fichier.write_bytes(b"")
+            with patch.object(bt, "lire_metadonnees_audio", return_value=tags):
+                candidats, _ = bt.source_audio_locale(dossier, 1, set(), bt.reglages(), [])
+        candidat = candidats[0]
+        self.assertEqual(candidat["oeuvre"], "Clavier bien tempéré")
+        self.assertEqual(candidat["compositeur"], "Johann Sebastian Bach")
+        self.assertEqual(candidat["interprete"], "Lang Lang")
+        self.assertIn("compositeur : Johann Sebastian Bach", bt.texte_reponse(candidat))
+        self.assertNotIn("interprète", bt.texte_reponse(candidat))
+
     def test_titres_affiches_sans_prefixe_ni_citation(self):
         self.assertEqual(jeu.propre('Finale: I Will Follow Him ["Chariot"]'), "I Will Follow Him")
         self.assertEqual(jeu.propre("Cups (Pitch Perfect’s “When I’m Gone”)"), "Cups")

@@ -1,7 +1,15 @@
 # Nouveautés
 
-## Version 2.4.1
+## Version 2.5.0
 
+- **Base de relations musicales** : 42 reprises, samples, interpolations et proches musicaux servent désormais
+  de leurres prioritaires, par exemple « Anxiety » / « Somebody That I Used to Know ».
+- **Mode difficile des œuvres** : les comédies musicales, ballets et œuvres classiques proposent d'abord plusieurs
+  titres de la même œuvre, puis une grille ou des œuvres proches, avec des quiz difficiles séparés du classique.
+- **Œuvres classiques** : les métadonnées locales distinguent maintenant l'œuvre, le compositeur
+  (tag `composer`) et l'interprète en interne ; seule l'œuvre, le titre et le compositeur sont affichés.
+- **Propositions en alphabet étranger** : les réponses coréennes, japonaises, chinoises, arabes, hébraïques ou
+  thaïes sont désormais affichées en écriture latine dans les propositions afin de rester lisibles et homogènes.
 - **Plus de fenêtres noires sous Windows** : pendant une fabrication, l'application ouvrait une fenêtre noire à
   chaque passage de ffmpeg (environ 5 par titre). Un ffmpeg bloqué est maintenant arrêté au lieu de bloquer toute
   la fabrication, et « Annuler » arrête aussi le montage vidéo en cours.
