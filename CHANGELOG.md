@@ -1,5 +1,11 @@
 # Nouveautés
 
+## Version 2.5.3
+
+- **Accès Internet plus fiable** : Tailscale reste prioritaire, mais son adresse publique est désormais vérifiée
+  avant et pendant la partie. Si Tailscale devient indisponible, l’application bascule automatiquement vers
+  Cloudflare Quick Tunnel.
+
 ## Version 2.5.2
 
 - **Installation Windows sans erreur au démarrage** : les dictionnaires japonais de `pykakasi` sont maintenant

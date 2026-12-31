@@ -2203,13 +2203,35 @@ class Application:
 
     def ouvrir_internet(self):
         if self.internet_actif():
-            self.url_joueur = self._url_tunnel
-            return
+            if self.funnel:
+                if adresse_public_vivante(self._url_tunnel, tentatives=1, attente=0):
+                    self.url_joueur = self._url_tunnel
+                    return
+                fermer_funnel()
+                self.funnel = False
+            else:
+                self.url_joueur = self._url_tunnel
+                return
+        erreur_tailscale = None
         if adresse_tailscale():
-            self.url_joueur = ouvrir_funnel(self.port)
-            self.funnel = True
-        else:
+            try:
+                url = ouvrir_funnel(self.port)
+            except bt.Erreur as e:
+                erreur_tailscale = str(e)
+            else:
+                if url:
+                    self.url_joueur = url
+                    self.funnel = True
+                    self.alerte = None
+                    self._url_tunnel = url
+                    return
+        try:
             self.tunnel, self.url_joueur = lancer_tunnel(self.port)
+            self.funnel = False
+        except bt.Erreur as e:
+            if erreur_tailscale:
+                raise bt.Erreur(f"Tailscale indisponible : {erreur_tailscale} Cloudflare indisponible : {e}")
+            raise
         self.alerte = None
         self._url_tunnel = self.url_joueur
 
@@ -2243,6 +2265,16 @@ class Application:
             p = self.partie
             if p:
                 p.verifier_presence()                    # les seuls qui n'ont pas répondu sont partis ?
+            if self.funnel and tours % 15 == 0:
+                if not adresse_public_vivante(self._url_tunnel, tentatives=1, attente=0):
+                    fermer_funnel()
+                    self.funnel = False
+                    if self.url_joueur != self.url_locale:
+                        self.url_joueur = self.url_locale
+                        self.alerte = ("L'accès Tailscale s'est coupé : les téléphones en 4G ne peuvent plus "
+                                       "jouer. Relancez la partie en choisissant « Internet ».")
+                        afficher("\nATTENTION : " + self.alerte)
+                        self.fabrication_changee()
             if self.tunnel and self.tunnel.poll() is not None:
                 self.tunnel = None
                 if self.url_joueur != self.url_locale:
@@ -3189,8 +3221,24 @@ def adresse_tailscale():
     return url
 
 
+def adresse_public_vivante(url, tentatives=30, attente=3):
+    """Vérifie qu'une adresse publique HTTPS atteint bien /infos avant de l'afficher aux joueurs."""
+    if not url:
+        return False
+    url = url.rstrip("/") + "/infos"
+    for _ in range(tentatives):
+        try:
+            with urllib.request.urlopen(url, timeout=5):
+                return True
+        except Exception:
+            time.sleep(attente)
+    return False
+
+
 def ouvrir_funnel(port):
     url = adresse_tailscale()
+    if not url:
+        raise bt.Erreur("Tailscale ne fournit aucune adresse publique.")
     afficher(f"Ouverture de l'adresse Internet fixe {url} (Tailscale)...")
     try:
         r = tailscale("funnel", "--bg", str(port), delai=30)
@@ -3202,16 +3250,11 @@ def ouvrir_funnel(port):
         raise bt.Erreur("Tailscale refuse d'ouvrir l'adresse publique"
                         + (f" : activez « Funnel » ici, puis relancez : {lien.group(0)}" if lien
                            else f" ({(r.stderr or r.stdout).strip()[:200]})."))
-    debut = time.monotonic()
-    while time.monotonic() - debut < 60:              # la toute première fois, le certificat https peut tarder
-        try:
-            with urllib.request.urlopen(url + "infos", timeout=8):
-                return url
-        except Exception:
-            time.sleep(3)
-    afficher("Attention : l'adresse Internet ne répond pas encore. Si un téléphone affiche « introuvable », "
-             "attendez une minute puis rescannez.")
-    return url
+    if adresse_public_vivante(url, tentatives=20, attente=3):
+        return url
+    afficher("Attention : l'adresse Tailscale ne répond pas. Bascule vers le tunnel Cloudflare.")
+    fermer_funnel()
+    return None
 
 
 def fermer_funnel():
@@ -3267,14 +3310,7 @@ def lancer_tunnel(port):
     # l'adresse met 20 à 30 s à être connue sur Internet : on attend qu'elle réponde vraiment avant
     # d'afficher le QR code (un téléphone qui la scanne trop tôt garderait « site introuvable » en mémoire)
     afficher("Adresse obtenue, attente de sa mise en service (jusqu'à 90 s)...")
-    debut = time.monotonic()
-    while time.monotonic() - debut < 90:
-        try:
-            with urllib.request.urlopen(url + "/infos", timeout=5):
-                break
-        except Exception:
-            time.sleep(3)
-    else:
+    if not adresse_public_vivante(url, tentatives=30, attente=3):
         afficher("Attention : l'adresse Internet ne répond pas encore. Si un téléphone affiche "
                  "« introuvable », attendez une minute puis rescannez.")
     return proc, url + "/"

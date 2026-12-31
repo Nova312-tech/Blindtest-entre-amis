@@ -421,6 +421,66 @@ class FabricationTests(unittest.TestCase):
                 with self.assertRaisesRegex(bt.Erreur, "vos propres playlists"):
                     bt.spotify_lire_playlist("p2")
 
+    def test_tunnel_tailscale_inaccessible_basculer_vers_cloudflare(self):
+        app = object.__new__(jeu.Application)
+        app.port = 8000
+        app.funnel = False
+        app.tunnel = None
+        app._url_tunnel = None
+        app.url_joueur = app.url_locale if hasattr(app, "url_locale") else "http://192.168.1.10:8000/"
+        app.alerte = None
+        proces = object()
+        with patch.object(jeu, "adresse_tailscale", return_value="https://pc.example.ts.net/"), \
+                patch.object(jeu, "ouvrir_funnel", return_value=None), \
+                patch.object(jeu, "lancer_tunnel",
+                             return_value=(proces, "https://abc.trycloudflare.com/")):
+            app.ouvrir_internet()
+        self.assertFalse(app.funnel)
+        self.assertIs(app.tunnel, proces)
+        self.assertEqual(app.url_joueur, "https://abc.trycloudflare.com/")
+        self.assertEqual(app._url_tunnel, app.url_joueur)
+
+    def test_adresse_public_vivante_refuse_une_url_inaccessible(self):
+        with patch.object(jeu.urllib.request, "urlopen", side_effect=OSError("introuvable")), \
+                patch.object(jeu.time, "sleep"):
+            self.assertFalse(jeu.adresse_public_vivante("https://pc.example.ts.net/", tentatives=2, attente=0))
+
+    def test_tunnel_tailscale_vivant_nutilise_pas_cloudflare(self):
+        app = object.__new__(jeu.Application)
+        app.port = 8000
+        app.funnel = False
+        app.tunnel = None
+        app._url_tunnel = None
+        app.url_joueur = "http://192.168.1.10:8000/"
+        app.alerte = None
+        with patch.object(jeu, "adresse_tailscale", return_value="https://pc.example.ts.net/"), \
+                patch.object(jeu, "ouvrir_funnel", return_value="https://pc.example.ts.net/"), \
+                patch.object(jeu, "lancer_tunnel", side_effect=AssertionError("Cloudflare ne doit pas démarrer")):
+            app.ouvrir_internet()
+        self.assertTrue(app.funnel)
+        self.assertEqual(app.url_joueur, "https://pc.example.ts.net/")
+
+    def test_tunnel_tailscale_deja_ouvert_mort_basculer_vers_cloudflare(self):
+        app = object.__new__(jeu.Application)
+        app.port = 8000
+        app.funnel = True
+        app.tunnel = None
+        app._url_tunnel = "https://pc.example.ts.net/"
+        app.url_joueur = app._url_tunnel
+        app.alerte = None
+        proces = object()
+        with patch.object(jeu, "adresse_public_vivante", return_value=False), \
+                patch.object(jeu, "fermer_funnel") as fermer, \
+                patch.object(jeu, "adresse_tailscale", return_value="https://pc.example.ts.net/"), \
+                patch.object(jeu, "ouvrir_funnel", return_value=None), \
+                patch.object(jeu, "lancer_tunnel",
+                             return_value=(proces, "https://abc.trycloudflare.com/")):
+            app.ouvrir_internet()
+        fermer.assert_called_once()
+        self.assertFalse(app.funnel)
+        self.assertIs(app.tunnel, proces)
+        self.assertEqual(app.url_joueur, "https://abc.trycloudflare.com/")
+
     def test_routes_comptes_musicaux_repondent(self):
         app = SimpleNamespace(cle_atelier="cle-test", apercu=None, modifier_lot=None, remplacer=None,
                               nouvelles_propositions=None, garder_essai=None, renommer=None, supprimer=None)
