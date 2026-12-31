@@ -1,5 +1,11 @@
 # Nouveautés
 
+## Version 2.5.1
+
+- **Reconstruction de l'installateur Windows** : la création d'une nouvelle version ferme automatiquement
+  l'application Blind test déjà ouverte depuis le dossier de build, évitant un verrouillage des fichiers DLL
+  empêchant de remplacer le package.
+
 ## Version 2.5.0
 
 - **Base de relations musicales** : 42 reprises, samples, interpolations et proches musicaux servent désormais

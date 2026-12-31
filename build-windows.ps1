@@ -99,6 +99,26 @@ foreach ($dll in Get-ChildItem -LiteralPath $ffmpegDir -Filter "*.dll" -File) {
 }
 
 $arguments += (Join-Path $root "jeu.py")
+
+$lockedAppDir = (Join-Path $outputRoot "dist\Blind test").TrimEnd('\')
+$lockedExe = Join-Path $lockedAppDir "Blind test.exe"
+foreach ($process in Get-Process -ErrorAction SilentlyContinue) {
+    try {
+        $processPath = $process.Path
+        if ($processPath -and [String]::Equals(
+            [IO.Path]::GetFullPath($processPath),
+            [IO.Path]::GetFullPath($lockedExe),
+            [StringComparison]::OrdinalIgnoreCase)) {
+            Stop-Process -Id $process.Id -Force
+        }
+    } catch {
+        # Certains processus système n'exposent pas leur chemin ; ils sont ignorés.
+    }
+}
+if (Get-Process -Name "Blind test" -ErrorAction SilentlyContinue) {
+    Start-Sleep -Milliseconds 500
+}
+
 & $python.Source -m PyInstaller @arguments
 if ($LASTEXITCODE -ne 0) {
     throw "La création de l'application a échoué."
