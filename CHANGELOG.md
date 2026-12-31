@@ -1,5 +1,10 @@
 # Nouveautés
 
+## Version 2.5.2
+
+- **Installation Windows sans erreur au démarrage** : les dictionnaires japonais de `pykakasi` sont maintenant
+  inclus dans le paquet, ce qui évite l'erreur `kanwadict4.db` introuvable au lancement de l'application.
+
 ## Version 2.5.1
 
 - **Reconstruction de l'installateur Windows** : la création d'une nouvelle version ferme automatiquement

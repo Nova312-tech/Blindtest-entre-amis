@@ -85,6 +85,7 @@ $arguments = @(
     "--workpath", (Join-Path $outputRoot "work"),
     "--specpath", $outputRoot,
     "--add-data", "$root\jeu;jeu",
+    "--collect-data", "pykakasi",
     "--add-binary", "$($ffmpeg.Source);.",
     "--add-binary", "$($ffprobe.Source);.",
     "--add-binary", "$($cloudflared.Source);.",

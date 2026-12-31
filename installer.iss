@@ -1,5 +1,5 @@
 #define AppName "Blind test"
-#define AppVersion "2.5.1"
+#define AppVersion "2.5.2"
 #define AppExeName "Blind test.exe"
 #ifndef AppSourceDir
   #define AppSourceDir "build\windows\dist\Blind test"

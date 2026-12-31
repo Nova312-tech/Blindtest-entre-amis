@@ -54,6 +54,10 @@ def inscrire(partie, *pseudos):
 
 
 class PropositionsTests(unittest.TestCase):
+    def test_build_windows_emballe_les_donnees_pykakasi(self):
+        source = (Path(jeu.__file__).parent / "build-windows.ps1").read_text(encoding="utf-8")
+        self.assertIn('"--collect-data", "pykakasi"', source)
+
     def test_themes_classiques_ballets_activation_auto_des_oeuvres(self):
         args = SimpleNamespace(oeuvre=None, liste=None, audio_dir=None, lignes=None, nom="")
         self.assertTrue(bt.oeuvres_par_defaut(args, "Musique classique"))

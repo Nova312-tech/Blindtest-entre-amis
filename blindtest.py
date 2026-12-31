@@ -76,7 +76,7 @@ except ImportError:
 try:
     import pykakasi
     _PYKAKASI = pykakasi.kakasi()
-except (ImportError, AttributeError):
+except (ImportError, AttributeError, OSError):
     _PYKAKASI = None
 
 RESOURCE_BASE = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
